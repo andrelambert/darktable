@@ -20,7 +20,7 @@ development version.
   runs on your computer.
 - **Automatic source** for clone and heal: they find a matching area by themselves.
 - **Before / after** in the darkroom: press `\`.
-- **"lightroom" workflow**: applies the new modules to new raw photos.
+- **"lightroom" workflow**, the default: applies the new modules to new raw photos.
 
 ## Changed
 
@@ -32,7 +32,8 @@ development version.
 
 ## Hidden
 
-With the "lightroom" workflow, the modules that work against it are hidden, unless a photo already uses them:
+With the "lightroom" workflow, which is the default, the modules that work against it are hidden, unless a photo
+already uses them:
 
 - filmic rgb, sigmoid, AgX and base curve
 - color calibration
@@ -51,8 +52,8 @@ deleted: choose another workflow in preferences > processing and they come back.
 
 ## Install
 
-There is no download yet: you build it yourself. [FORK.md](FORK.md) has the steps for macOS (Apple Silicon) and Linux,
-and the settings that turn on the "lightroom" workflow. Get the source with:
+There is no download yet: you build it yourself. [FORK.md](FORK.md) has the steps for macOS (Apple Silicon) and Linux.
+Get the source with:
 
 ```bash
 git clone --recurse-submodules https://github.com/andrelambert/darktable.git

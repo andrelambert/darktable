@@ -4306,7 +4306,7 @@
         <option>none</option>
       </enum>
     </type>
-    <default>scene-referred (sigmoid)</default>
+    <default>lightroom</default>
     <shortdescription>auto-apply pixel workflow defaults</shortdescription>
     <longdescription><![CDATA[selects which workflow will be used by default in the darkroom\n\n<b>scene-referred (sigmoid):</b> modern workflow, fewer tonemapper controls\n\n<b>scene-referred (filmic):</b> modern workflow, more tone mapping controls\n\n<b>scene-referred (AgX):</b> modern workflow, maximum tone mapping control\n\n<b>scene-referred (spektrafilm):</b> modern workflow, the tone mapping done by a simulated film and print\n\n<b>lightroom:</b> Lightroom's rendering with an Adobe camera profile (DCP) through the lightroom develop module, as-shot white balance and the camera's embedded lens corrections\n\n<b>display-referred (legacy):</b> legacy workflow (not recommended)\n\n<b>none:</b> do not use a predefined workflow]]></longdescription>
     <welcomescreen pagenum="1" questionnum="1"/>

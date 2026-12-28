@@ -2010,6 +2010,8 @@ static int _brush_events_button_released(dt_iop_module_t *module,
 
       _brush_init_ctrl_points(form);
 
+      dt_masks_auto_source(form, gui);
+
       dt_masks_dynbuf_free(gui->guipoints);
       dt_masks_dynbuf_free(gui->guipoints_payload);
       gui->guipoints = NULL;
@@ -2705,11 +2707,11 @@ static void _brush_events_post_expose(cairo_t *cr,
       if(form->type & DT_MASKS_CLONE)
       {
         float x = 0.0f, y = 0.0f;
-        dt_masks_calculate_source_pos_value(gui, DT_MASKS_BRUSH,
-                                            gui->posx, gui->posy,
-                                            gui->posx, gui->posy,
-                                            &x, &y, FALSE);
-        dt_masks_draw_clone_source_pos(cr, zoom_scale, x, y);
+        if(dt_masks_calculate_source_pos_value(gui, DT_MASKS_BRUSH,
+                                               gui->posx, gui->posy,
+                                               gui->posx, gui->posy,
+                                               &x, &y, FALSE))
+          dt_masks_draw_clone_source_pos(cr, zoom_scale, x, y);
       }
 
       cairo_restore(cr);
@@ -2830,10 +2832,10 @@ static void _brush_events_post_expose(cairo_t *cr,
       {
         const int i = gui->guipoints_count - 1;
         float x = 0.0f, y = 0.0f;
-        dt_masks_calculate_source_pos_value(gui, DT_MASKS_BRUSH,
-                                            guipoints[0], guipoints[1], guipoints[i * 2],
-                                            guipoints[i * 2 + 1], &x, &y, TRUE);
-        dt_masks_draw_clone_source_pos(cr, zoom_scale, x, y);
+        if(dt_masks_calculate_source_pos_value(gui, DT_MASKS_BRUSH,
+                                               guipoints[0], guipoints[1], guipoints[i * 2],
+                                               guipoints[i * 2 + 1], &x, &y, TRUE))
+          dt_masks_draw_clone_source_pos(cr, zoom_scale, x, y);
       }
 
       cairo_restore(cr);

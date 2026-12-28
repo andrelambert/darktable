@@ -97,6 +97,10 @@ typedef struct dt_lib_snapshots_t
   // the resize cursor shown over what a click swaps the sides of, NULL if not
   const char *cursor;
   double separator_x, separator_y;
+
+  /* Lightroom's before / after: the image as imported over the whole view */
+  gboolean before;
+  dt_lib_snapshot_t before_snap;
 } dt_lib_snapshots_t;
 
 // history_end of the snapshot being compared with the live edit on behalf of
@@ -232,6 +236,30 @@ static void _draw_sym(cairo_t *cr,
   g_object_unref(layout);
 }
 
+// the before / after view's label, top left
+static void _draw_before_label(cairo_t *cr)
+{
+  PangoRectangle ink;
+  PangoFontDescription *desc =
+    pango_font_description_copy_static(darktable.bauhaus->pango_font_desc);
+  pango_font_description_set_weight(desc, PANGO_WEIGHT_BOLD);
+  pango_font_description_set_absolute_size(desc, DT_PIXEL_APPLY_DPI(12) * PANGO_SCALE);
+  PangoLayout *layout = pango_cairo_create_layout(cr);
+  pango_layout_set_font_description(layout, desc);
+  pango_layout_set_text(layout, _("before"), -1);
+  pango_layout_get_pixel_extents(layout, &ink, NULL);
+
+  const double pad = DT_PIXEL_APPLY_DPI(6), margin = DT_PIXEL_APPLY_DPI(10);
+  cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.5);
+  cairo_rectangle(cr, margin, margin, ink.width + 2.0 * pad, ink.height + 2.0 * pad);
+  cairo_fill(cr);
+  cairo_move_to(cr, margin + pad - ink.x, margin + pad - ink.y);
+  cairo_set_source_rgba(cr, 0.9, 0.9, 0.9, 1.0);
+  pango_cairo_show_layout(cr, layout);
+  pango_font_description_free(desc);
+  g_object_unref(layout);
+}
+
 static gboolean _snap_expose_again(gpointer user_data)
 {
   dt_lib_snapshots_t *d = (dt_lib_snapshots_t *)user_data;
@@ -282,13 +310,14 @@ void gui_post_expose(dt_lib_module_t *self,
   dt_lib_snapshots_t *d = self->data;
   dt_develop_t *dev = darktable.develop;
 
-  // this half shows the live edit
-  if(d->sidebyside && (!darktable.gui->drawing_snapshot ^ !d->inverted))
+  // the before view covers the main view, side-by-side or not
+  if(d->before ? darktable.gui->drawing_snapshot
+               : d->sidebyside && (!darktable.gui->drawing_snapshot ^ !d->inverted))
     return;
 
-  if(d->selected >= 0)
+  if(d->before || d->selected >= 0)
   {
-    dt_lib_snapshot_t *snap = &d->snapshot[d->selected];
+    dt_lib_snapshot_t *snap = d->before ? &d->before_snap : &d->snapshot[d->selected];
 
     const dt_view_context_t ctx = dt_view_get_context_hash();
 
@@ -296,6 +325,10 @@ void gui_post_expose(dt_lib_module_t *self,
     if(d->snap_requested && snap->ctx == ctx)
     {
       dt_frame_unref(snap->frame);
+
+      // the as-imported history is rebuilt from the presets on every
+      // render, into rows that would otherwise pile up
+      if(d->before) dt_history_snapshot_clear(snap->imgid, snap->id);
 
       // export image with proper size
       dt_display_output_t output;
@@ -310,6 +343,7 @@ void gui_post_expose(dt_lib_module_t *self,
                                  DT_DEVICE_NONE,
                                  FALSE,
                                  &output);
+      if(d->before) dt_history_snapshot_clear(snap->imgid, snap->id);
       d->snap_requested = FALSE;
       d->expose_again_timeout_id = 0;
     }
@@ -344,23 +378,25 @@ void gui_post_expose(dt_lib_module_t *self,
     d->vp_width = width;
     d->vp_height = height;
 
-    const double lx = d->sidebyside ? d->inverted ? 0 : width : width * d->vp_xpointer;
-    const double ly = d->sidebyside ? d->inverted ? 0 : height : height * d->vp_ypointer;
+    const double lx = d->before ? width : d->sidebyside ? d->inverted ? 0 : width : width * d->vp_xpointer;
+    const double ly = d->before ? height : d->sidebyside ? d->inverted ? 0 : height : height * d->vp_ypointer;
+    const gboolean vertical = d->before || d->vertical;
+    const gboolean inverted = !d->before && d->inverted;
 
     const double size = DT_PIXEL_APPLY_DPI(d->inverted ? -15 : 15);
 
     // clear background
     dt_gui_gtk_set_source_rgb(cri, DT_GUI_COLOR_DARKROOM_BG);
-    if(d->vertical)
+    if(vertical)
     {
-      if(d->inverted)
+      if(inverted)
         cairo_rectangle(cri, lx, 0, width - lx, height);
       else
         cairo_rectangle(cri, 0, 0, lx, height);
     }
     else
     {
-      if(d->inverted)
+      if(inverted)
         cairo_rectangle(cri, 0, ly, width, height - ly);
       else
         cairo_rectangle(cri, 0, 0, width, ly);
@@ -373,6 +409,12 @@ void gui_post_expose(dt_lib_module_t *self,
       dt_view_paint_surface(cri, width, height, &dev->full, DT_WINDOW_MAIN, snap->frame);
 
     cairo_restore(cri);
+
+    if(d->before)
+    {
+      _draw_before_label(cri);
+      return;
+    }
 
     // draw the split line using the selected overlay color
     dt_draw_set_color_overlay(cri, TRUE, 0.7);
@@ -549,6 +591,9 @@ int button_released(struct dt_lib_module_t *self,
     return 0;
   }
 
+  // the before view has no split to drag: clicks are the darkroom's
+  if(d->before) return 0;
+
   if(d->separator_pressed)
   {
     d->separator_pressed = FALSE;
@@ -609,6 +654,8 @@ int button_pressed(struct dt_lib_module_t *self,
     d->panning = TRUE;
     return 0;
   }
+
+  if(d->before) return 0;
 
   // comparing a history entry side-by-side: the image stays editable, so the
   // click goes on to the darkroom instead of turning the split
@@ -694,7 +741,7 @@ int mouse_moved(dt_lib_module_t *self,
   dt_lib_snapshots_t *d = self->data;
 
   // if panning, do not handle here, let darkroom do the job
-  if(d->panning) return 0;
+  if(d->panning || d->before) return 0;
 
   // an arrow over the split line or the boundary of the halves of a compared step
   if(!d->separator_pressed && !d->dragging)
@@ -768,6 +815,50 @@ static void _lib_snapshots_toggle_last(dt_action_t *action)
     gtk_toggle_button_set_active
       (GTK_TOGGLE_BUTTON(d->snapshot[index].button),
        !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(d->snapshot[index].button)));
+}
+
+// Lightroom's before / after (\\): the image as imported, its defaults and
+// auto-applied presets, over the whole view (develop.c's
+// DT_DEV_SNAPSHOT_AS_IMPORTED); nothing is written to the image
+static void _set_before(dt_lib_module_t *self, const gboolean on)
+{
+  dt_lib_snapshots_t *d = self->data;
+  dt_lib_snapshot_t *s = &d->before_snap;
+
+  if(on == d->before) return;
+  if(on && !dt_is_valid_imgid(darktable.develop->image_storage.id)) return;
+
+  d->before = on;
+  if(on && d->cursor)
+  {
+    d->cursor = NULL;
+    dt_control_change_cursor("default");
+  }
+  // edits don't change it: kept for the next toggle, until the image changes
+  if(s->imgid != darktable.develop->image_storage.id)
+  {
+    dt_frame_unref(s->frame);
+    s->frame = NULL;
+    s->ctx = 0;
+    s->imgid = darktable.develop->image_storage.id;
+  }
+  if(on && !s->frame) d->snap_requested = TRUE;
+  // as with a snapshot, the canvas' module controls are off meanwhile
+  darktable.lib->proxy.snapshots.enabled = on || d->selected >= 0;
+  dt_control_queue_redraw_center();
+}
+
+static void _lib_snapshots_toggle_before(dt_action_t *action)
+{
+  dt_lib_module_t *self = dt_action_lib(action);
+  dt_lib_snapshots_t *d = self->data;
+  _set_before(self, !d->before);
+}
+
+// an edit or another image ends the before view
+static void _signal_history_changed(gpointer instance, dt_lib_module_t *self)
+{
+  _set_before(self, FALSE);
 }
 
 static int _look_for_widget(dt_lib_module_t *self, GtkWidget *widget, gboolean entry)
@@ -982,6 +1073,8 @@ static void _signal_image_changed(gpointer instance,
 {
   dt_lib_snapshots_t *d = self->data;
 
+  _set_before(self, FALSE);
+
   const dt_imgid_t imgid = darktable.develop->image_storage.id;
 
   for(uint32_t k = 0; k < MAX_SNAPSHOT; k++)
@@ -1071,6 +1164,9 @@ void gui_init(dt_lib_module_t *self)
   darktable.lib->proxy.snapshots.set_sidebyside = _compare_set_sidebyside;
   darktable.lib->proxy.snapshots.get_sidebyside = _compare_get_sidebyside;
   darktable.lib->proxy.snapshots.rotate_layout = _compare_rotate;
+  d->before = FALSE;
+  d->before_snap.id = DT_DEV_SNAPSHOT_AS_IMPORTED;
+  d->before_snap.imgid = NO_IMGID;
 
   /* initialize ui containers */
   self->widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -1166,8 +1262,11 @@ void gui_init(dt_lib_module_t *self)
 
   dt_action_register(DT_ACTION(self), N_("toggle last snapshot"),
                      _lib_snapshots_toggle_last, 0, 0);
+  dt_action_register(DT_ACTION(self), N_("before/after"),
+                     _lib_snapshots_toggle_before, GDK_KEY_backslash, 0);
 
   DT_CONTROL_SIGNAL_HANDLE(DT_SIGNAL_DEVELOP_IMAGE_CHANGED, _signal_image_changed);
+  DT_CONTROL_SIGNAL_HANDLE(DT_SIGNAL_DEVELOP_HISTORY_CHANGE, _signal_history_changed);
   DT_CONTROL_SIGNAL_HANDLE(DT_SIGNAL_IMAGE_REMOVED, _signal_image_removed);
 
   // the history module may have been set up first, with the saved mode unknown
@@ -1176,6 +1275,10 @@ void gui_init(dt_lib_module_t *self)
 
 void gui_cleanup(dt_lib_module_t *self)
 {
+  dt_lib_snapshots_t *d = self->data;
+  _set_before(self, FALSE);
+  dt_frame_unref(d->before_snap.frame);
+  d->before_snap.frame = NULL;
   _clear_snapshots(self);
   darktable.lib->proxy.snapshots.module = NULL;
   darktable.lib->proxy.snapshots.compare_history = NULL;

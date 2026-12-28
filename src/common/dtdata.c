@@ -59,6 +59,7 @@ typedef struct _scanner_t
   char op[32];
   uint32_t kinds;
   dt_dtdata_scan_fn fn;
+  dt_dtdata_scan_list_fn list_fn;
 } _scanner_t;
 
 // filled once at module load, read-only afterwards
@@ -135,10 +136,12 @@ static void _png_flush_cb(png_structp png)
 {
 }
 
-static GBytes *_encode_gray_png(const float *mask,
-                                const int width,
-                                const int height,
-                                const int bpc)
+// channels is 1 (gray), 3 (interleaved RGB) or 4 (RGBA), all in [0,1]
+static GBytes *_encode_png(const float *px,
+                           const int width,
+                           const int height,
+                           const int channels,
+                           const int bpc)
 {
   png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
   if(!png) return NULL;
@@ -150,8 +153,9 @@ static GBytes *_encode_gray_png(const float *mask,
   }
 
   GByteArray *out = g_byte_array_new();
-  // 16 bit needs two bytes per pixel; sized for the larger case
-  uint8_t *row = g_malloc((size_t)width * 2);
+  const size_t n = (size_t)width * channels;
+  // 16 bit needs two bytes per sample; sized for the larger case
+  uint8_t *row = g_malloc(n * 2);
 
   if(setjmp(png_jmpbuf(png)))
   {
@@ -162,7 +166,9 @@ static GBytes *_encode_gray_png(const float *mask,
   }
 
   png_set_write_fn(png, out, _png_write_cb, _png_flush_cb);
-  png_set_IHDR(png, info, width, height, bpc, PNG_COLOR_TYPE_GRAY,
+  png_set_IHDR(png, info, width, height, bpc,
+               channels == 4 ? PNG_COLOR_TYPE_RGB_ALPHA
+               : channels == 3 ? PNG_COLOR_TYPE_RGB : PNG_COLOR_TYPE_GRAY,
                PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT,
                PNG_FILTER_TYPE_DEFAULT);
   png_write_info(png, info);
@@ -171,15 +177,15 @@ static GBytes *_encode_gray_png(const float *mask,
 
   for(int y = 0; y < height; y++)
   {
-    const float *in = mask + (size_t)y * width;
+    const float *in = px + (size_t)y * n;
     if(bpc == 16)
     {
       uint16_t *r = (uint16_t *)row;
-      for(int x = 0; x < width; x++) r[x] = (uint16_t)(CLIP(in[x]) * 65535.0f + 0.5f);
+      for(size_t x = 0; x < n; x++) r[x] = (uint16_t)(CLIP(in[x]) * 65535.0f + 0.5f);
     }
     else
     {
-      for(int x = 0; x < width; x++) row[x] = (uint8_t)(CLIP(in[x]) * 255.0f + 0.5f);
+      for(size_t x = 0; x < n; x++) row[x] = (uint8_t)(CLIP(in[x]) * 255.0f + 0.5f);
     }
     png_write_row(png, row);
   }
@@ -204,11 +210,13 @@ static void _png_read_cb(png_structp png, png_bytep out, png_size_t len)
   m->pos += len;
 }
 
-// any PNG comes back as a single gray float plane in [0,1]
-static float *_decode_gray_png(const uint8_t *data,
-                               const size_t len,
-                               int *width,
-                               int *height)
+// any PNG comes back in [0,1] as a single gray float plane for channels 1,
+// or as interleaved RGB for channels 3
+static float *_decode_png(const uint8_t *data,
+                          const size_t len,
+                          const int channels,
+                          int *width,
+                          int *height)
 {
   if(len < 8 || png_sig_cmp(data, 0, 8)) return NULL;
 
@@ -246,8 +254,15 @@ static float *_decode_gray_png(const uint8_t *data,
   if(color_type == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
   if(color_type == PNG_COLOR_TYPE_GRAY && bit_depth < 8) png_set_expand_gray_1_2_4_to_8(png);
   if(png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
-  if(color_type & PNG_COLOR_MASK_COLOR) png_set_rgb_to_gray_fixed(png, 1, -1, -1);
-  png_set_strip_alpha(png);
+  if(channels == 1 && (color_type & PNG_COLOR_MASK_COLOR))
+    png_set_rgb_to_gray_fixed(png, 1, -1, -1);
+  if(channels >= 3 && !(color_type & PNG_COLOR_MASK_COLOR)) png_set_gray_to_rgb(png);
+  // an entry without alpha comes back opaque; the filler is skipped on
+  // one that has it, and its low byte serves the 8-bit case
+  if(channels == 4)
+    png_set_filler(png, 0xffff, PNG_FILLER_AFTER);
+  else
+    png_set_strip_alpha(png);
   if(bit_depth == 16) png_set_swap(png);
   png_read_update_info(png, info);
 
@@ -258,7 +273,7 @@ static float *_decode_gray_png(const uint8_t *data,
   const size_t rowbytes = png_get_rowbytes(png, info);
   const int out_depth = png_get_bit_depth(png, info);
   rows = dt_alloc_aligned(rowbytes);
-  mask = dt_alloc_align_float((size_t)w * h);
+  mask = dt_alloc_align_float((size_t)w * h * channels);
   if(!rows || !mask)
   {
     // the size tells the caller that the entry is fine and memory was short
@@ -269,14 +284,15 @@ static float *_decode_gray_png(const uint8_t *data,
 
   // one row at a time straight into the mask, no second full-size buffer
   const float norm = out_depth == 16 ? 1.0f / 65535.0f : 1.0f / 255.0f;
+  const size_t n = (size_t)w * channels;
   for(png_uint_32 y = 0; y < h; y++)
   {
     png_read_row(png, rows, NULL);
-    float *out = mask + (size_t)y * w;
+    float *out = mask + (size_t)y * n;
     if(out_depth == 16)
-      for(png_uint_32 x = 0; x < w; x++) out[x] = ((const uint16_t *)rows)[x] * norm;
+      for(size_t x = 0; x < n; x++) out[x] = ((const uint16_t *)rows)[x] * norm;
     else
-      for(png_uint_32 x = 0; x < w; x++) out[x] = rows[x] * norm;
+      for(size_t x = 0; x < n; x++) out[x] = rows[x] * norm;
   }
   png_read_end(png, NULL);
   png_destroy_read_struct(&png, &info, NULL);
@@ -598,22 +614,23 @@ static void _entry_name(const dt_dtdata_kind_t kind,
   g_free(sha);
 }
 
-gboolean dt_dtdata_file_write_gray(const char *path,
-                                   const dt_dtdata_kind_t kind,
-                                   const dt_dtdata_origin_t origin,
-                                   const char *producer,
-                                   const float *mask,
-                                   const int width,
-                                   const int height,
-                                   const int bpc,
-                                   dt_dtdata_ref_t *ref)
+static gboolean _file_write(const char *path,
+                            const dt_dtdata_kind_t kind,
+                            const dt_dtdata_origin_t origin,
+                            const char *producer,
+                            const float *mask,
+                            const int width,
+                            const int height,
+                            const int channels,
+                            const int bpc,
+                            dt_dtdata_ref_t *ref)
 {
   if(!path || !mask || width <= 0 || height <= 0 || (bpc != 8 && bpc != 16)) return FALSE;
 
-  GBytes *png = _encode_gray_png(mask, width, height, bpc);
+  GBytes *png = _encode_png(mask, width, height, channels, bpc);
   if(!png)
   {
-    dt_print(DT_DEBUG_ALWAYS, "[dtdata] cannot encode %dx%d mask", width, height);
+    dt_print(DT_DEBUG_ALWAYS, "[dtdata] cannot encode %dx%d entry", width, height);
     return FALSE;
   }
 
@@ -650,10 +667,50 @@ gboolean dt_dtdata_file_write_gray(const char *path,
   return TRUE;
 }
 
-float *dt_dtdata_file_read_gray(const char *path,
-                                const dt_dtdata_ref_t *ref,
-                                int *width,
-                                int *height)
+gboolean dt_dtdata_file_write_gray(const char *path,
+                                   const dt_dtdata_kind_t kind,
+                                   const dt_dtdata_origin_t origin,
+                                   const char *producer,
+                                   const float *mask,
+                                   const int width,
+                                   const int height,
+                                   const int bpc,
+                                   dt_dtdata_ref_t *ref)
+{
+  return _file_write(path, kind, origin, producer, mask, width, height, 1, bpc, ref);
+}
+
+gboolean dt_dtdata_file_write_rgb(const char *path,
+                                  const dt_dtdata_kind_t kind,
+                                  const dt_dtdata_origin_t origin,
+                                  const char *producer,
+                                  const float *rgb,
+                                  const int width,
+                                  const int height,
+                                  const int bpc,
+                                  dt_dtdata_ref_t *ref)
+{
+  return _file_write(path, kind, origin, producer, rgb, width, height, 3, bpc, ref);
+}
+
+gboolean dt_dtdata_file_write_rgba(const char *path,
+                                   const dt_dtdata_kind_t kind,
+                                   const dt_dtdata_origin_t origin,
+                                   const char *producer,
+                                   const float *rgba,
+                                   const int width,
+                                   const int height,
+                                   const int bpc,
+                                   dt_dtdata_ref_t *ref)
+{
+  return _file_write(path, kind, origin, producer, rgba, width, height, 4, bpc, ref);
+}
+
+static float *_file_read(const char *path,
+                         const dt_dtdata_ref_t *ref,
+                         const int channels,
+                         int *width,
+                         int *height)
 {
   *width = *height = 0;
   if(!path || !ref || !ref->entry[0]) return NULL;
@@ -688,7 +745,7 @@ float *dt_dtdata_file_read_gray(const char *path,
 
   gsize len = 0;
   const void *data = g_bytes_get_data(png, &len);
-  float *mask = _decode_gray_png(data, len, width, height);
+  float *mask = _decode_png(data, len, channels, width, height);
   g_bytes_unref(png);
   if(!mask && *width)
     dt_print(DT_DEBUG_ALWAYS, "[dtdata] no memory to decode the %dx%d entry '%s' in '%s'",
@@ -697,6 +754,30 @@ float *dt_dtdata_file_read_gray(const char *path,
     dt_print(DT_DEBUG_ALWAYS, "[dtdata] entry '%s' in '%s' is not a readable PNG",
              entry, path);
   return mask;
+}
+
+float *dt_dtdata_file_read_gray(const char *path,
+                                const dt_dtdata_ref_t *ref,
+                                int *width,
+                                int *height)
+{
+  return _file_read(path, ref, 1, width, height);
+}
+
+float *dt_dtdata_file_read_rgb(const char *path,
+                               const dt_dtdata_ref_t *ref,
+                               int *width,
+                               int *height)
+{
+  return _file_read(path, ref, 3, width, height);
+}
+
+float *dt_dtdata_file_read_rgba(const char *path,
+                                const dt_dtdata_ref_t *ref,
+                                int *width,
+                                int *height)
+{
+  return _file_read(path, ref, 4, width, height);
 }
 
 gboolean dt_dtdata_file_merge(const char *src_path, const char *dst_path)
@@ -805,6 +886,18 @@ void dt_dtdata_register_scanner(const char *op,
   _scanners = g_list_append(_scanners, s);
 }
 
+void dt_dtdata_register_scanner_list(const char *op,
+                                     const uint32_t kinds,
+                                     dt_dtdata_scan_list_fn fn)
+{
+  if(!op || !fn) return;
+  _scanner_t *s = g_new0(_scanner_t, 1);
+  g_strlcpy(s->op, op, sizeof(s->op));
+  s->kinds = kinds;
+  s->list_fn = fn;
+  _scanners = g_list_append(_scanners, s);
+}
+
 static const _scanner_t *_scanner_for(const char *op)
 {
   for(const GList *l = _scanners; l; l = g_list_next(l))
@@ -845,6 +938,15 @@ void dt_dtdata_sweep(const dt_imgid_t imgid)
     const char *op = (const char *)sqlite3_column_text(stmt, 0);
     const _scanner_t *s = op ? _scanner_for(op) : NULL;
     if(!s) continue;
+    if(s->list_fn)
+    {
+      if(s->list_fn(sqlite3_column_blob(stmt, 1),
+                    sqlite3_column_bytes(stmt, 1),
+                    sqlite3_column_int(stmt, 2),
+                    &keep) < 0)
+        readable = FALSE;
+      continue;
+    }
     char entry[DT_DTDATA_ENTRY_LEN] = { 0 };
     const int res = s->fn(sqlite3_column_blob(stmt, 1),
                           sqlite3_column_bytes(stmt, 1),
@@ -926,6 +1028,40 @@ gboolean dt_dtdata_write_gray(const dt_imgid_t imgid,
   return dt_dtdata_file_write_gray(path, kind, origin, producer, mask, width, height, bpc, ref);
 }
 
+gboolean dt_dtdata_write_rgb(const dt_imgid_t imgid,
+                             const dt_dtdata_kind_t kind,
+                             const dt_dtdata_origin_t origin,
+                             const char *producer,
+                             const float *rgb,
+                             const int width,
+                             const int height,
+                             const int bpc,
+                             dt_dtdata_ref_t *ref)
+{
+  if(!dt_dtdata_enabled() || !dt_is_valid_imgid(imgid)) return FALSE;
+  char path[PATH_MAX] = { 0 };
+  dt_dtdata_path(imgid, path, sizeof(path));
+  if(!path[0]) return FALSE;
+  return dt_dtdata_file_write_rgb(path, kind, origin, producer, rgb, width, height, bpc, ref);
+}
+
+gboolean dt_dtdata_write_rgba(const dt_imgid_t imgid,
+                              const dt_dtdata_kind_t kind,
+                              const dt_dtdata_origin_t origin,
+                              const char *producer,
+                              const float *rgba,
+                              const int width,
+                              const int height,
+                              const int bpc,
+                              dt_dtdata_ref_t *ref)
+{
+  if(!dt_dtdata_enabled() || !dt_is_valid_imgid(imgid)) return FALSE;
+  char path[PATH_MAX] = { 0 };
+  dt_dtdata_path(imgid, path, sizeof(path));
+  if(!path[0]) return FALSE;
+  return dt_dtdata_file_write_rgba(path, kind, origin, producer, rgba, width, height, bpc, ref);
+}
+
 // the sidecar beside the local copy, empty when the image has none. a mask
 // imported while the original was offline lives there until
 // dt_image_local_copy_reset() merges it beside the original
@@ -952,12 +1088,13 @@ float *dt_dtdata_read_gray(const dt_imgid_t imgid,
   return dt_dtdata_read_gray_from(imgid, ref, width, height, NULL, 0);
 }
 
-float *dt_dtdata_read_gray_from(const dt_imgid_t imgid,
-                                const dt_dtdata_ref_t *ref,
-                                int *width,
-                                int *height,
-                                char *from,
-                                const size_t len)
+static float *_read_from(const dt_imgid_t imgid,
+                          const dt_dtdata_ref_t *ref,
+                          const int channels,
+                          int *width,
+                          int *height,
+                          char *from,
+                          const size_t len)
 {
   if(from && len) from[0] = 0;
   *width = *height = 0;
@@ -966,7 +1103,7 @@ float *dt_dtdata_read_gray_from(const dt_imgid_t imgid,
   dt_dtdata_path(imgid, path, sizeof(path));
   if(!path[0]) return NULL;
   if(from && len) g_strlcpy(from, path, len);
-  float *mask = dt_dtdata_file_read_gray(path, ref, width, height);
+  float *mask = _file_read(path, ref, channels, width, height);
   // found but not decoded for lack of memory: the copy would not fare better
   if(mask || *width) return mask;
 
@@ -977,10 +1114,36 @@ float *dt_dtdata_read_gray_from(const dt_imgid_t imgid,
   // bounded, as above: the entry name need not be terminated
   dt_print(DT_DEBUG_MASKS, "[dtdata] entry '%.*s' not beside the original, trying '%s'",
            (int)sizeof(ref->entry), ref ? ref->entry : "", cache);
-  mask = dt_dtdata_file_read_gray(cache, ref, width, height);
+  mask = _file_read(cache, ref, channels, width, height);
   // a failure names the first: that is where a mask would be put back
   if(mask && from && len) g_strlcpy(from, cache, len);
   return mask;
+}
+
+float *dt_dtdata_read_gray_from(const dt_imgid_t imgid,
+                                const dt_dtdata_ref_t *ref,
+                                int *width,
+                                int *height,
+                                char *from,
+                                const size_t len)
+{
+  return _read_from(imgid, ref, 1, width, height, from, len);
+}
+
+float *dt_dtdata_read_rgb(const dt_imgid_t imgid,
+                          const dt_dtdata_ref_t *ref,
+                          int *width,
+                          int *height)
+{
+  return _read_from(imgid, ref, 3, width, height, NULL, 0);
+}
+
+float *dt_dtdata_read_rgba(const dt_imgid_t imgid,
+                           const dt_dtdata_ref_t *ref,
+                           int *width,
+                           int *height)
+{
+  return _read_from(imgid, ref, 4, width, height, NULL, 0);
 }
 
 GList *dt_dtdata_list_entries(const dt_imgid_t imgid)

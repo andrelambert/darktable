@@ -28,6 +28,7 @@
 #include "common/history.h"
 #include "common/history_snapshot.h"
 #include "common/image_cache.h"
+#include "common/utility.h"
 #include "common/mipmap_cache.h"
 #include "common/ratings.h"
 #include "common/tags.h"
@@ -2446,7 +2447,9 @@ static dt_imgid_t _image_import_internal(const dt_filmid_t film_id,
   // read all sidecar files
   const int nb_xmp = _image_read_duplicates(id, normalized_filename, raise_signals);
 
-  if(res && (nb_xmp == 0))
+  // not under the lightroom workflow: lightroom develop stands in for
+  // Lightroom's edits, its sidecars are left alone
+  if(res && (nb_xmp == 0) && !dt_is_camera_profile_workflow())
   {
     // Search for Lightroom sidecar file, import tags if found
     const gboolean lr_xmp = dt_lightroom_import(id, NULL, TRUE);
@@ -2569,6 +2572,7 @@ void dt_image_init(dt_image_t *img)
   img->final_width = img->final_height = img->p_width = img->p_height = 0;
   img->aspect_ratio = 0.f;
   img->crop_x = img->crop_y = img->crop_right = img->crop_bottom = 0;
+  img->inset_x = img->inset_y = img->inset_width = img->inset_height = 0;
   img->orientation = ORIENTATION_NULL;
 
   img->import_timestamp = 0;

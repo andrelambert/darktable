@@ -1015,7 +1015,8 @@ static void _lib_modulegroups_update_iop_visibility(dt_lib_module_t *self)
         {
           /* show all except hidden ones */
           show_module = (((!(module->flags() & IOP_FLAGS_DEPRECATED) || show_deprecated)
-                          && _lib_modulegroups_test_visible(self, module->op))
+                          && _lib_modulegroups_test_visible(self, module->op)
+                          && !dt_camera_profile_workflow_clash(module->op))
                          || module->enabled);
         }
         break;
@@ -1026,10 +1027,13 @@ static void _lib_modulegroups_update_iop_visibility(dt_lib_module_t *self)
           gtk_widget_set_visible(d->deprecated,
                                  show_deprecated || d->force_deprecated_message);
 
+          // modules that work against the camera profile workflow are hidden
+          // there, unless enabled (so they can be switched off)
           show_module = (_lib_modulegroups_test_internal(self, d->current, module)
                          && (!(module->flags() & IOP_FLAGS_DEPRECATED)
                              || module->enabled
-                             || show_deprecated));
+                             || show_deprecated)
+                         && (!dt_camera_profile_workflow_clash(module->op) || module->enabled));
         }
       }
 
@@ -1754,6 +1758,7 @@ void init_presets(dt_lib_module_t *self)
 
   SMG(C_("modulegroup", "tone"), "tone");
   AM("agx");
+  AM("dcpprofile");
   AM("bilat");
   AM("contrastntexture");
   AM("filmicrgb");
@@ -1810,6 +1815,8 @@ void init_presets(dt_lib_module_t *self)
   AM("enlargecanvas");
   AM("graduatednd");
   AM("grain");
+  AM("filmgrain");
+  AM("filmoptics");
   AM("highpass");
   AM("lowlight");
   AM("lowpass");
@@ -1907,6 +1914,8 @@ void init_presets(dt_lib_module_t *self)
   AM("colorize");
   AM("graduatednd");
   AM("grain");
+  AM("filmgrain");
+  AM("filmoptics");
   AM("overlay");
   AM("splittoning");
   AM("vignette");
@@ -1929,6 +1938,8 @@ void init_presets(dt_lib_module_t *self)
     AM("agx");
   if(wf_spektrafilm || wf_none)
     AM("spektrafilm");
+  if(dt_is_camera_profile_workflow() || wf_none)
+    AM("dcpprofile");
   AM("toneequal");
   AM("crop");
   AM("ashift");
@@ -1965,6 +1976,8 @@ void init_presets(dt_lib_module_t *self)
   AM("enlargecanvas");
   AM("graduatednd");
   AM("grain");
+  AM("filmgrain");
+  AM("filmoptics");
   AM("overlay");
   AM("vignette");
   AM("watermark");
@@ -2051,6 +2064,8 @@ static gchar *_presets_get_minimal(dt_lib_module_t *self)
       AM("agx");
     else if(wf_spektrafilm)
       AM("spektrafilm");
+    else if(dt_is_camera_profile_workflow())
+      AM("dcpprofile");
   }
   else
     AM("basecurve");

@@ -1,0 +1,9 @@
+{
+  "id": "remove-lama",
+  "name": "remove big-lama",
+  "description": "Big-LaMa inpainting (smile-forge/big-lama-onnx, Apache-2.0) for retouch's remove tool",
+  "task": "remove",
+  "arch": "lama",
+  "backend": "onnx",
+  "version": "1.0"
+}

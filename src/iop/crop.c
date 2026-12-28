@@ -886,6 +886,18 @@ static void _aspect_apply(dt_iop_module_t *self, _grab_region_t grab)
   }
 }
 
+void init_presets(dt_iop_module_so_t *self)
+{
+  // on by default in the lightroom workflow, at the image's own crop
+  // (empty params: reload_defaults')
+  self->pref_based_presets = TRUE;
+  if(!dt_is_camera_profile_workflow()) return;
+  dt_gui_presets_add_generic(_("camera profile default"), self->op, self->version(),
+                             NULL, 0, TRUE, DEVELOP_BLEND_CS_NONE);
+  dt_gui_presets_update_autoapply(BUILTIN_PRESET("camera profile default"),
+                                  self->op, self->version(), TRUE);
+}
+
 void reload_defaults(dt_iop_module_t *self)
 {
   const dt_image_t *img = &self->dev->image_storage;

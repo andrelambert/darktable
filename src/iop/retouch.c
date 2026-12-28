@@ -21,11 +21,16 @@
 #include "common/bilateral.h"
 #include "common/bilateralcl.h"
 #include "common/colorspaces_inline_conversions.h"
+#include "common/dtdata.h"
 #include "common/dwt.h"
 #include "common/gaussian.h"
 #include "common/heal.h"
 #include "common/imagebuf.h"
+#include "common/iop_profile.h"
+#include "common/mipmap_cache.h"
 #include "common/opencl.h"
+#include "common/utility.h"
+#include "control/jobs.h"
 #include "develop/blend.h"
 #include "develop/imageop_math.h"
 #include "develop/imageop_gui.h"
@@ -37,13 +42,21 @@
 #include "gui/color_picker_proxy.h"
 #include <stdlib.h>
 
+#ifdef HAVE_AI
+#include "common/ai/inpaint.h"
+#endif
+
 // this is the version of the modules parameters,
 // and includes version information about compile-time dt
-DT_MODULE_INTROSPECTION(3, dt_iop_retouch_params_t)
+DT_MODULE_INTROSPECTION(5, dt_iop_retouch_params_t)
 
 #define RETOUCH_NO_FORMS 300
 #define RETOUCH_MAX_SCALES 15
 #define RETOUCH_NO_SCALES (RETOUCH_MAX_SCALES + 2)
+
+// remove shapes per image, and the fills offered for each
+#define RETOUCH_NO_PATCHES 16
+#define RETOUCH_PATCH_OPTIONS 4
 
 #define RETOUCH_PREVIEW_LVL_MIN -3.0f
 #define RETOUCH_PREVIEW_LVL_MAX 3.0f
@@ -68,7 +81,8 @@ typedef enum dt_iop_retouch_algo_type_t {
   DT_IOP_RETOUCH_CLONE = 1, // $DESCRIPTION: "clone"
   DT_IOP_RETOUCH_HEAL = 2,  // $DESCRIPTION: "heal"
   DT_IOP_RETOUCH_BLUR = 3,  // $DESCRIPTION: "blur"
-  DT_IOP_RETOUCH_FILL = 4   // $DESCRIPTION: "fill"
+  DT_IOP_RETOUCH_FILL = 4,  // $DESCRIPTION: "fill"
+  DT_IOP_RETOUCH_REMOVE = 5 // $DESCRIPTION: "remove"
 } dt_iop_retouch_algo_type_t;
 
 typedef struct dt_iop_retouch_form_data_t
@@ -85,6 +99,29 @@ typedef struct dt_iop_retouch_form_data_t
   float fill_brightness;                 // value to be added to the color
   int distort_mode; // module v1 => 1, otherwise 2. mode 1 as issues if there's distortion before this module
 } dt_iop_retouch_form_data_t;
+
+typedef struct dt_iop_retouch_patch_option_t
+{
+  char entry[DT_DTDATA_ENTRY_LEN]; // "patch-<sha1>.png" in the image's .dtdata
+} dt_iop_retouch_patch_option_t;
+
+// the fills of one remove shape. they are made once by a model and stored
+// in the .dtdata sidecar, 8-bit in retouch's input RGB with the sRGB
+// curve, so every pipe renders them and none needs the model
+typedef struct dt_iop_retouch_patch_t
+{
+  dt_mask_id_t formid;   // the remove shape, NO_MASKID for a free slot
+  int chosen;            // the option rendered
+  int n_options;         // valid entries in option[]
+  int box[4];            // x, y, width, height in retouch's input at full resolution
+  float gain;            // exposure applied for the model, undone when rendering
+  int model_size;        // longer side of the model's input
+  uint32_t image;        // the image the pixels were made from, rt_image_signature()
+  uint32_t distort_hash; // the distorting modules then, to tell a fill made before a geometry change
+  char producer[DT_DTDATA_PRODUCER_LEN];
+  int smooth;            // the option made with no model, -1 for none
+  dt_iop_retouch_patch_option_t option[RETOUCH_PATCH_OPTIONS];
+} dt_iop_retouch_patch_t;
 
 typedef struct retouch_user_data_t
 {
@@ -115,6 +152,7 @@ typedef struct dt_iop_retouch_params_t
   float fill_color[3];   // $DEFAULT: 0.0 color for fill algorithm
   float fill_brightness; // $MIN: -1.0 $MAX: 1.0 $DESCRIPTION: "brightness" value to be added to the color
   int max_heal_iter;     // $DEFAULT: 2000 $DESCRIPTION: "max_iter" number of iterations for heal algorithm
+  dt_iop_retouch_patch_t rt_patches[RETOUCH_NO_PATCHES]; // the fills of the remove shapes
 } dt_iop_retouch_params_t;
 
 typedef struct dt_iop_retouch_gui_data_t
@@ -131,7 +169,7 @@ typedef struct dt_iop_retouch_gui_data_t
   GtkLabel *label_form;                                                   // display number of forms
   GtkLabel *label_form_selected;                                          // display number of forms selected
   GtkWidget *bt_edit_masks, *bt_path, *bt_circle, *bt_ellipse, *bt_brush; // shapes
-  GtkWidget *bt_clone, *bt_heal, *bt_blur, *bt_fill;                      // algorithms
+  GtkWidget *bt_clone, *bt_heal, *bt_blur, *bt_fill, *bt_remove;          // algorithms
   GtkWidget *bt_showmask, *bt_suppress;                                   // suppress & show masks
 
   GtkWidget *wd_bar; // wavelet decompose bar
@@ -170,6 +208,14 @@ typedef struct dt_iop_retouch_gui_data_t
   GtkWidget *sl_fill_brightness;
 
   GtkWidget *sl_mask_opacity; // draw mask opacity
+
+  GtkWidget *vbox_remove;
+  GtkWidget *area_option[RETOUCH_PATCH_OPTIONS]; // the fills of a remove shape
+  GtkWidget *bt_regenerate, *bt_next_option;
+  GtkLabel *lbl_remove;
+  dt_mask_id_t strip_formid; // the remove shape the strip shows
+  cairo_surface_t *thumb[RETOUCH_PATCH_OPTIONS];
+  char thumb_entry[RETOUCH_PATCH_OPTIONS][DT_DTDATA_ENTRY_LEN + 1];
 } dt_iop_retouch_gui_data_t;
 
 typedef struct dt_iop_retouch_params_t dt_iop_retouch_data_t;
@@ -233,6 +279,39 @@ int operation_tags_filter()
   // switch off cropping and decoration, we want to see the full image.
   return IOP_TAG_DECORATION | IOP_TAG_CROPPING;
 }
+
+// v4 offered three fills a shape, with no smooth one. the fields before
+// rt_patches are those of v5
+typedef struct dt_iop_retouch_patch_v4_t
+{
+  dt_mask_id_t formid;
+  int chosen;
+  int n_options;
+  int box[4];
+  float gain;
+  int model_size;
+  uint32_t image;
+  uint32_t distort_hash;
+  char producer[DT_DTDATA_PRODUCER_LEN];
+  dt_iop_retouch_patch_option_t option[3];
+} dt_iop_retouch_patch_v4_t;
+
+typedef struct dt_iop_retouch_params_v4_t
+{
+  dt_iop_retouch_form_data_t rt_forms[RETOUCH_NO_FORMS];
+  dt_iop_retouch_algo_type_t algorithm;
+  int num_scales;
+  int curr_scale;
+  int merge_from_scale;
+  float preview_levels[3];
+  dt_iop_retouch_blur_types_t blur_type;
+  float blur_radius;
+  dt_iop_retouch_fill_modes_t fill_mode;
+  float fill_color[3];
+  float fill_brightness;
+  int max_heal_iter;
+  dt_iop_retouch_patch_v4_t rt_patches[RETOUCH_NO_PATCHES];
+} dt_iop_retouch_params_v4_t;
 
 int legacy_params(dt_iop_module_t *self,
                   const void *const old_params,
@@ -375,6 +454,47 @@ int legacy_params(dt_iop_module_t *self,
     *new_version = 3;
     return 0;
   }
+
+  if(old_version == 3)
+  {
+    // v4 appended the remove shapes' fills; v3 had none
+    dt_iop_retouch_params_t *n = calloc(1, sizeof(dt_iop_retouch_params_t));
+    memcpy(n, old_params, sizeof(dt_iop_retouch_params_v3_t));
+
+    *new_params = n;
+    *new_params_size = sizeof(dt_iop_retouch_params_t);
+    *new_version = 5;
+    return 0;
+  }
+
+  if(old_version == 4)
+  {
+    // v5 has room for a fourth fill and marks the smooth one
+    const dt_iop_retouch_params_v4_t *o = old_params;
+    dt_iop_retouch_params_t *n = calloc(1, sizeof(dt_iop_retouch_params_t));
+    memcpy(n, o, offsetof(dt_iop_retouch_params_v4_t, rt_patches));
+    for(int i = 0; i < RETOUCH_NO_PATCHES; i++)
+    {
+      const dt_iop_retouch_patch_v4_t *op = &o->rt_patches[i];
+      dt_iop_retouch_patch_t *np = &n->rt_patches[i];
+      np->formid = op->formid;
+      np->chosen = op->chosen;
+      np->n_options = op->n_options;
+      memcpy(np->box, op->box, sizeof(np->box));
+      np->gain = op->gain;
+      np->model_size = op->model_size;
+      np->image = op->image;
+      np->distort_hash = op->distort_hash;
+      memcpy(np->producer, op->producer, sizeof(np->producer));
+      np->smooth = -1;
+      memcpy(np->option, op->option, sizeof(op->option));
+    }
+
+    *new_params = n;
+    *new_params_size = sizeof(dt_iop_retouch_params_t);
+    *new_version = 5;
+    return 0;
+  }
   return 1;
 }
 
@@ -393,6 +513,328 @@ static int rt_get_index_from_formid(const dt_iop_retouch_params_t *p, const dt_m
   }
   return index;
 }
+
+//---------------------------------------------------------------------------------
+// remove: the stored fills
+//---------------------------------------------------------------------------------
+
+// a decoded fill, linearized, shared by the pipes and the options strip.
+// an entry is named by its checksum, so the name alone is the key
+typedef struct rt_patch_pixels_t
+{
+  char entry[DT_DTDATA_ENTRY_LEN + 1];
+  int width, height;
+  float *rgba; // interleaved, alpha the fill's weight over the image
+  gint refs;
+} rt_patch_pixels_t;
+
+#define RETOUCH_PATCH_CACHE_BYTES ((size_t)256 << 20)
+
+static GList *_patch_cache = NULL;        // most recently used first
+static GHashTable *_patch_missing = NULL; // "<imgid>:<entry>" -> sidecar generation of the failed read
+G_LOCK_DEFINE_STATIC(patch_cache);
+
+static inline float rt_srgb_to_linear(const float v)
+{
+  return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+}
+
+static inline float rt_linear_to_srgb(const float v)
+{
+  return v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+}
+
+static void rt_patch_unref(rt_patch_pixels_t *px)
+{
+  if(px && g_atomic_int_dec_and_test(&px->refs))
+  {
+    dt_free_align(px->rgba);
+    g_free(px);
+  }
+}
+
+static rt_patch_pixels_t *rt_patch_lookup(const char *entry)
+{
+  for(GList *l = _patch_cache; l; l = g_list_next(l))
+  {
+    rt_patch_pixels_t *px = l->data;
+    if(!strcmp(px->entry, entry))
+    {
+      _patch_cache = g_list_remove_link(_patch_cache, l);
+      _patch_cache = g_list_concat(l, _patch_cache);
+      g_atomic_int_inc(&px->refs);
+      return px;
+    }
+  }
+  return NULL;
+}
+
+// the decoded fill of an entry, NULL when the image's sidecar cannot give
+// it; *first is then TRUE the first time that entry failed for the image.
+// release with rt_patch_unref()
+static rt_patch_pixels_t *rt_patch_get(const dt_imgid_t imgid,
+                                       const char *entry_field,
+                                       gboolean *first)
+{
+  if(first) *first = FALSE;
+  // stored params need not terminate the name
+  char entry[DT_DTDATA_ENTRY_LEN + 1] = { 0 };
+  memcpy(entry, entry_field, DT_DTDATA_ENTRY_LEN);
+  if(!entry[0]) return NULL;
+
+  gchar *key = g_strdup_printf("%d:%s", imgid, entry);
+  const guint generation = dt_dtdata_generation();
+
+  G_LOCK(patch_cache);
+  rt_patch_pixels_t *px = rt_patch_lookup(entry);
+  // a failed read is tried again only once some sidecar changed
+  const gboolean failed = !px && _patch_missing
+    && g_hash_table_contains(_patch_missing, key)
+    && GPOINTER_TO_UINT(g_hash_table_lookup(_patch_missing, key)) == generation;
+  G_UNLOCK(patch_cache);
+  if(px || failed)
+  {
+    g_free(key);
+    return px;
+  }
+
+  dt_dtdata_ref_t ref = { 0 };
+  memcpy(ref.entry, entry, DT_DTDATA_ENTRY_LEN);
+  ref.kind = DT_DTDATA_KIND_PATCH;
+  int w = 0, h = 0;
+  float *rgba = dt_dtdata_read_rgba(imgid, &ref, &w, &h);
+  if(!rgba)
+  {
+    G_LOCK(patch_cache);
+    if(!_patch_missing)
+      _patch_missing = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    if(first) *first = !g_hash_table_contains(_patch_missing, key);
+    g_hash_table_replace(_patch_missing, key, GUINT_TO_POINTER(generation));
+    G_UNLOCK(patch_cache);
+    return NULL;
+  }
+
+  const size_t n = (size_t)w * h;
+  DT_OMP_FOR()
+  for(size_t k = 0; k < n; k++)
+    for(int c = 0; c < 3; c++)
+      rgba[4 * k + c] = rt_srgb_to_linear(rgba[4 * k + c]);
+
+  px = g_new0(rt_patch_pixels_t, 1);
+  g_strlcpy(px->entry, entry, sizeof(px->entry));
+  px->width = w;
+  px->height = h;
+  px->rgba = rgba;
+  px->refs = 2; // the cache's and the caller's
+
+  G_LOCK(patch_cache);
+  if(_patch_missing) g_hash_table_remove(_patch_missing, key);
+  // another pipe may have decoded it meanwhile
+  rt_patch_pixels_t *other = rt_patch_lookup(entry);
+  if(other)
+  {
+    G_UNLOCK(patch_cache);
+    px->refs = 1;
+    rt_patch_unref(px);
+    g_free(key);
+    return other;
+  }
+  _patch_cache = g_list_prepend(_patch_cache, px);
+  size_t bytes = 0;
+  for(GList *l = _patch_cache; l;)
+  {
+    GList *next = g_list_next(l);
+    rt_patch_pixels_t *c = l->data;
+    bytes += (size_t)c->width * c->height * 4 * sizeof(float);
+    if(bytes > RETOUCH_PATCH_CACHE_BYTES && c != px)
+    {
+      _patch_cache = g_list_delete_link(_patch_cache, l);
+      rt_patch_unref(c);
+    }
+    l = next;
+  }
+  G_UNLOCK(patch_cache);
+  g_free(key);
+  return px;
+}
+
+static void rt_patch_cache_cleanup(void)
+{
+  G_LOCK(patch_cache);
+  g_list_free_full(_patch_cache, (GDestroyNotify)rt_patch_unref);
+  _patch_cache = NULL;
+  if(_patch_missing) g_hash_table_destroy(_patch_missing);
+  _patch_missing = NULL;
+  G_UNLOCK(patch_cache);
+}
+
+static int rt_get_patch_index(const dt_iop_retouch_params_t *p, const dt_mask_id_t formid)
+{
+  if(!dt_is_valid_maskid(formid)) return -1;
+  for(int i = 0; i < RETOUCH_NO_PATCHES; i++)
+    if(p->rt_patches[i].formid == formid) return i;
+  return -1;
+}
+
+// the image a fill was made from: its capture time and size, the same for
+// its duplicates and in every library, which an image id is not. history
+// pasted onto another photo carries fills that do not fit it
+static uint32_t rt_image_signature(const dt_image_t *img)
+{
+  dt_hash_t hash = DT_INITHASH;
+  if(img->exif_datetime_taken)
+    hash = dt_hash(hash, &img->exif_datetime_taken, sizeof(img->exif_datetime_taken));
+  else
+    hash = dt_hash(hash, img->filename, strlen(img->filename));
+  hash = dt_hash(hash, &img->width, sizeof(img->width));
+  hash = dt_hash(hash, &img->height, sizeof(img->height));
+  return (uint32_t)(hash ^ (hash >> 32));
+}
+
+// a stored fill, linearized, back to retouch's input: the model's
+// exposure gain undone, row major
+static void rt_patch_matrix(const float gain, float M[3][3])
+{
+  const float g = gain > 0.0f ? 1.0f / gain : 1.0f;
+  for(int i = 0; i < 3; i++)
+    for(int j = 0; j < 3; j++) M[i][j] = i == j ? g : 0.0f;
+}
+
+static void rt_report_missing_patch(const dt_dev_pixelpipe_iop_t *piece, const char *entry)
+{
+  dt_print(DT_DEBUG_ALWAYS,
+           "[retouch] fill '%.*s' of a remove shape is missing from image %d's sidecar,"
+           " the shape is left out",
+           DT_DTDATA_ENTRY_LEN, entry, piece->pipe->image.id);
+  if(piece->pipe->type & DT_DEV_PIXELPIPE_EXPORT)
+    dt_control_log(_("retouch: the stored fill of a removal is missing, the object stays"));
+}
+
+// the pipe's pixels a remove shape's stored fill covers, within roi_in.
+// FALSE when the shape has no fill or it lies outside
+static gboolean rt_remove_roi(const dt_dev_pixelpipe_iop_t *piece,
+                              const dt_iop_retouch_params_t *p,
+                              const dt_mask_id_t formid,
+                              const dt_iop_roi_t *const roi_in,
+                              dt_iop_roi_t *roi)
+{
+  const int index = rt_get_patch_index(p, formid);
+  if(index < 0) return FALSE;
+  const dt_iop_retouch_patch_t *pt = &p->rt_patches[index];
+  if(pt->n_options <= 0 || pt->box[2] <= 0 || pt->box[3] <= 0) return FALSE;
+  const float s = roi_in->scale / piece->iscale;
+  const int x0 = MAX(roi_in->x, (int)floorf(pt->box[0] * s));
+  const int y0 = MAX(roi_in->y, (int)floorf(pt->box[1] * s));
+  const int x1 = MIN(roi_in->x + roi_in->width, (int)ceilf((pt->box[0] + pt->box[2]) * s));
+  const int y1 = MIN(roi_in->y + roi_in->height, (int)ceilf((pt->box[1] + pt->box[3]) * s));
+  if(x1 - x0 < 1 || y1 - y0 < 1) return FALSE;
+  roi->x = x0;
+  roi->y = y0;
+  roi->width = x1 - x0;
+  roi->height = y1 - y0;
+  roi->scale = roi_in->scale;
+  return TRUE;
+}
+
+// the chosen fill of a remove shape over roi, 4 channels in the pipe's
+// working RGB, alpha the fill's weight over the image. NULL when there is
+// nothing to show: no fill made yet, one made from another image, or its
+// entry unreadable
+static float *rt_remove_source(const dt_dev_pixelpipe_iop_t *piece,
+                               const dt_iop_retouch_params_t *p,
+                               const dt_mask_id_t formid,
+                               const dt_iop_roi_t *const roi_in,
+                               const dt_iop_roi_t *const roi)
+{
+  const int index = rt_get_patch_index(p, formid);
+  if(index < 0) return NULL;
+  const dt_iop_retouch_patch_t *pt = &p->rt_patches[index];
+  const int n = MIN(pt->n_options, RETOUCH_PATCH_OPTIONS);
+  if(n <= 0 || pt->box[2] <= 0 || pt->box[3] <= 0) return NULL;
+  const dt_imgid_t imgid = piece->pipe->image.id;
+  if(pt->image != rt_image_signature(&piece->pipe->image)) return NULL;
+
+  const char *entry = pt->option[CLAMP(pt->chosen, 0, n - 1)].entry;
+  gboolean first = FALSE;
+  rt_patch_pixels_t *px = rt_patch_get(imgid, entry, &first);
+  if(!px)
+  {
+    if(first) rt_report_missing_patch(piece, entry);
+    return NULL;
+  }
+  if(px->width != pt->box[2] || px->height != pt->box[3])
+  {
+    rt_patch_unref(px);
+    return NULL;
+  }
+
+  const int w = roi->width, h = roi->height;
+  float *src = dt_alloc_align_float((size_t)4 * w * h);
+  if(!src)
+  {
+    rt_patch_unref(px);
+    return NULL;
+  }
+
+  float M[3][3];
+  rt_patch_matrix(pt->gain, M);
+
+  // the fill is stored at full resolution: this pipe's pixel covers 1 / s
+  // of them, averaged over a few samples when shrinking
+  const float s = roi_in->scale / piece->iscale;
+  const int taps = CLAMP((int)ceilf(1.0f / s), 1, 6);
+  const float step = 1.0f / (s * taps);
+  const int pw = px->width, ph = px->height;
+  const float *const rgba = px->rgba;
+  const float x0 = pt->box[0], y0 = pt->box[1];
+
+  DT_OMP_FOR()
+  for(int j = 0; j < h; j++)
+  {
+    for(int i = 0; i < w; i++)
+    {
+      dt_aligned_pixel_t acc = { 0.0f };
+      for(int ty = 0; ty < taps; ty++)
+      {
+        // pixel centers: stored pixel c covers [c, c + 1) of the box
+        const float fy = (roi->y + j) / s + (ty + 0.5f) * step - y0 - 0.5f;
+        const float cy = CLAMP(fy, 0.0f, ph - 1.0f);
+        const int iy = MIN((int)cy, ph - 2 < 0 ? 0 : ph - 2);
+        const float wy = ph > 1 ? cy - iy : 0.0f;
+        const int iy1 = MIN(iy + 1, ph - 1);
+        for(int tx = 0; tx < taps; tx++)
+        {
+          const float fx = (roi->x + i) / s + (tx + 0.5f) * step - x0 - 0.5f;
+          const float cx = CLAMP(fx, 0.0f, pw - 1.0f);
+          const int ix = MIN((int)cx, pw - 2 < 0 ? 0 : pw - 2);
+          const float wx = pw > 1 ? cx - ix : 0.0f;
+          const int ix1 = MIN(ix + 1, pw - 1);
+          const float *p00 = rgba + 4 * ((size_t)iy * pw + ix);
+          const float *p01 = rgba + 4 * ((size_t)iy * pw + ix1);
+          const float *p10 = rgba + 4 * ((size_t)iy1 * pw + ix);
+          const float *p11 = rgba + 4 * ((size_t)iy1 * pw + ix1);
+          for_four_channels(c)
+            acc[c] += (p00[c] * (1.0f - wx) + p01[c] * wx) * (1.0f - wy)
+                    + (p10[c] * (1.0f - wx) + p11[c] * wx) * wy;
+        }
+      }
+      const float norm = 1.0f / (taps * taps);
+      float *out = src + 4 * ((size_t)j * w + i);
+      for(int c = 0; c < 3; c++)
+        out[c] = norm * (M[c][0] * acc[0] + M[c][1] * acc[1] + M[c][2] * acc[2]);
+      out[3] = norm * acc[3];
+    }
+  }
+  rt_patch_unref(px);
+  return src;
+}
+
+static void rt_update_remove_strip(dt_iop_module_t *self);
+#ifdef HAVE_AI
+static void rt_gen_request(dt_iop_module_t *self,
+                           const dt_mask_id_t formid,
+                           const gboolean regenerate);
+#endif
 
 static dt_mask_id_t rt_get_selected_shape_id()
 {
@@ -506,6 +948,50 @@ static void rt_display_selected_fill_color(const dt_iop_module_t *self)
   gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(g->colorpick), &c);
 }
 
+static gboolean rt_shape_is_remove(const dt_iop_retouch_params_t *p,
+                                   const dt_mask_id_t formid)
+{
+  const int index = rt_get_index_from_formid(p, formid);
+  return index >= 0 && p->rt_forms[index].algorithm == DT_IOP_RETOUCH_REMOVE;
+}
+
+// the brush's size and hardness are conf keys that masks/brush.c reads for
+// the cursor and at the start of every stroke, one set for all of
+// retouch's algorithms. a heal or clone wants a soft brush and remove a
+// hard one, so the live keys hold either the heal brush or the remove
+// brush: the other is parked in keys of its own, and brush_is_remove says
+// which is live, so a crash leaves nothing to undo. the remove brush is
+// always hard; a shift-scroll softens the live key during a stroke, and
+// the next sync hardens it back (the fill takes the brush's whole extent
+// either way)
+static void rt_brush_conf_sync(const gboolean remove)
+{
+  if(dt_conf_get_bool("plugins/darkroom/spots/brush_is_remove") == remove)
+  {
+    if(remove) dt_conf_set_float("plugins/darkroom/spots/brush_hardness", 1.0f);
+    return;
+  }
+  const float border = dt_conf_get_float("plugins/darkroom/spots/brush_border");
+  if(remove)
+  {
+    dt_conf_set_float("plugins/darkroom/spots/heal_brush_border", border);
+    dt_conf_set_float("plugins/darkroom/spots/heal_brush_hardness",
+                      dt_conf_get_float("plugins/darkroom/spots/brush_hardness"));
+    dt_conf_set_float("plugins/darkroom/spots/brush_border",
+                      dt_conf_get_float("plugins/darkroom/spots/remove_brush_border"));
+    dt_conf_set_float("plugins/darkroom/spots/brush_hardness", 1.0f);
+  }
+  else
+  {
+    dt_conf_set_float("plugins/darkroom/spots/remove_brush_border", border);
+    dt_conf_set_float("plugins/darkroom/spots/brush_border",
+                      dt_conf_get_float("plugins/darkroom/spots/heal_brush_border"));
+    dt_conf_set_float("plugins/darkroom/spots/brush_hardness",
+                      dt_conf_get_float("plugins/darkroom/spots/heal_brush_hardness"));
+  }
+  dt_conf_set_bool("plugins/darkroom/spots/brush_is_remove", remove);
+}
+
 static void rt_show_hide_controls(const dt_iop_module_t *self)
 {
   dt_iop_retouch_gui_data_t *g = self->gui_data;
@@ -516,9 +1002,12 @@ static void rt_show_hide_controls(const dt_iop_module_t *self)
      && darktable.develop->form_gui->creation_continuous
      && darktable.develop->form_gui->creation_continuous_module == self);
 
+  gtk_widget_set_visible(g->vbox_remove, p->algorithm == DT_IOP_RETOUCH_REMOVE);
+
   switch(p->algorithm)
   {
     case DT_IOP_RETOUCH_HEAL:
+    case DT_IOP_RETOUCH_REMOVE:
       gtk_widget_hide(GTK_WIDGET(g->vbox_blur));
       gtk_widget_hide(GTK_WIDGET(g->vbox_fill));
       break;
@@ -546,9 +1035,10 @@ static void rt_show_hide_controls(const dt_iop_module_t *self)
   else
     gtk_widget_hide(GTK_WIDGET(g->vbox_preview_scale));
 
+  // a remove shape is pasted opaque: no opacity to set
   const dt_masks_form_t *form =
     dt_masks_get_from_id(darktable.develop, rt_get_selected_shape_id());
-  if(form && !creation_continuous)
+  if(form && !creation_continuous && !rt_shape_is_remove(p, form->formid))
     gtk_widget_show(GTK_WIDGET(g->sl_mask_opacity));
   else
     gtk_widget_hide(GTK_WIDGET(g->sl_mask_opacity));
@@ -622,8 +1112,16 @@ static void rt_shape_selection_changed(dt_iop_module_t *self)
                                    (p->algorithm == DT_IOP_RETOUCH_BLUR));
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->bt_fill),
                                    (p->algorithm == DT_IOP_RETOUCH_FILL));
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->bt_remove),
+                                   (p->algorithm == DT_IOP_RETOUCH_REMOVE));
 
       selection_changed = TRUE;
+    }
+
+    if(p->rt_forms[index].algorithm == DT_IOP_RETOUCH_REMOVE)
+    {
+      g->strip_formid = p->rt_forms[index].formid;
+      rt_update_remove_strip(self);
     }
 
     if(selection_changed) rt_show_hide_controls(self);
@@ -636,7 +1134,8 @@ static void rt_shape_selection_changed(dt_iop_module_t *self)
      && darktable.develop->form_gui->creation_continuous
      && darktable.develop->form_gui->creation_continuous_module == self);
 
-  if(index >= 0 && !creation_continuous)
+  if(index >= 0 && !creation_continuous
+     && p->rt_forms[index].algorithm != DT_IOP_RETOUCH_REMOVE)
     gtk_widget_show(GTK_WIDGET(g->sl_mask_opacity));
   else
     gtk_widget_hide(GTK_WIDGET(g->sl_mask_opacity));
@@ -862,6 +1361,15 @@ static void rt_resynch_params(dt_iop_module_t *self)
                 forms_d[new_form_index].fill_color[2] = p->fill_color[2];
                 forms_d[new_form_index].fill_brightness = p->fill_brightness;
                 break;
+              case DT_IOP_RETOUCH_REMOVE:
+                // the fill replaces the image itself, not a wavelet scale
+                forms_d[new_form_index].scale = 0;
+#ifdef HAVE_AI
+                // a new shape: an undo or redo brings its record back with it
+                if(rt_get_patch_index(p, formid) < 0)
+                  rt_gen_request(self, formid, FALSE);
+#endif
+                break;
               default:
                 break;
             }
@@ -874,6 +1382,12 @@ static void rt_resynch_params(dt_iop_module_t *self)
   }
 
   memcpy(p->rt_forms, forms_d, sizeof(p->rt_forms));
+
+  // a deleted shape's fills go with it, freeing the slot
+  for(int i = 0; i < RETOUCH_NO_PATCHES; i++)
+    if(p->rt_patches[i].formid != NO_MASKID
+       && rt_get_index_from_formid(p, p->rt_patches[i].formid) < 0)
+      memset(&p->rt_patches[i], 0, sizeof(p->rt_patches[i]));
 }
 
 static gboolean rt_masks_form_is_in_roi(dt_iop_module_t *self,
@@ -1159,6 +1673,760 @@ static gboolean rt_add_shape(GtkWidget *widget,
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget), FALSE);
 
   return !allow;
+}
+
+//---------------------------------------------------------------------------------
+// remove: the options strip, and making the fills
+//---------------------------------------------------------------------------------
+
+// the longest side the model is given; a larger crop is shrunk. the job
+// retries down to the smaller side when the GPU is short of memory
+#define RETOUCH_REMOVE_MODEL_SIDE 2048
+#define RETOUCH_REMOVE_MODEL_SIDE_MIN 1024
+
+#ifdef HAVE_AI
+
+// a request for the fills of one remove shape. the GUI thread owns it
+// except while the job runs
+typedef struct rt_gen_t
+{
+  dt_iop_module_t *self; // only compared, it may be gone when the job ends
+  int multi_priority;
+  dt_imgid_t imgid;
+  dt_mask_id_t formid;
+  gboolean regenerate;
+  uint32_t distort_hash;
+  dt_iop_retouch_patch_t patch; // the job's result
+  gchar *error;
+} rt_gen_t;
+
+// one generation at a time: a model context is not synchronized, and two
+// would fight over the GPU's memory. the queue and the running request are
+// touched on the GUI thread only
+static GList *_gen_queue = NULL;
+static rt_gen_t *_gen_running = NULL;
+static gint _gen_cancel = 0;
+// the model stays loaded between strokes and is released when idle
+static dt_inpaint_t *_inpaint = NULL;
+static GMutex _inpaint_lock;
+static guint _inpaint_release = 0;
+
+static gboolean rt_gen_running_for(const dt_mask_id_t formid)
+{
+  if(_gen_running && _gen_running->formid == formid) return TRUE;
+  for(const GList *l = _gen_queue; l; l = g_list_next(l))
+    if(((rt_gen_t *)l->data)->formid == formid) return TRUE;
+  return FALSE;
+}
+
+static gboolean rt_gen_release_model(gpointer data)
+{
+  _inpaint_release = 0;
+  // a running job holds the lock and schedules this again when done
+  if(g_mutex_trylock(&_inpaint_lock))
+  {
+    if(_inpaint) dt_print(DT_DEBUG_AI, "[retouch] releasing the remove model");
+    dt_inpaint_free(_inpaint);
+    _inpaint = NULL;
+    g_mutex_unlock(&_inpaint_lock);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+static inline float rt_percentile(float *v, const size_t n, const float q)
+{
+  if(n == 0) return 0.0f;
+  // a partial quickselect: n is a few hundred thousand at most
+  size_t lo = 0, hi = n - 1;
+  const size_t k = MIN(n - 1, (size_t)(q * n));
+  while(lo < hi)
+  {
+    const float pivot = v[(lo + hi) / 2];
+    size_t i = lo, j = hi;
+    while(i <= j)
+    {
+      while(v[i] < pivot) i++;
+      while(v[j] > pivot) j--;
+      if(i <= j)
+      {
+        const float t = v[i];
+        v[i] = v[j];
+        v[j] = t;
+        i++;
+        if(j == 0) break;
+        j--;
+      }
+    }
+    if(k <= j) hi = j;
+    else if(k >= i) lo = i;
+    else break;
+  }
+  return v[k];
+}
+
+static inline float rt_median(float *v, const size_t n)
+{
+  return rt_percentile(v, n, 0.5f);
+}
+
+// the inputs a request is filled from: crops in retouch's input frame,
+// mirroring, the largest the hole may be for the model, and whether the
+// fill is the smooth one, with no model. the model is deterministic, so
+// other inputs are what gives other fills
+static void rt_gen_crops(const gboolean regenerate,
+                         const int hole[4],
+                         const int box[4],
+                         const int W,
+                         const int H,
+                         int crops[RETOUCH_PATCH_OPTIONS][4],
+                         gboolean mirror[RETOUCH_PATCH_OPTIONS],
+                         int max_hole[RETOUCH_PATCH_OPTIONS],
+                         gboolean smooth[RETOUCH_PATCH_OPTIONS])
+{
+  // measured on a fence behind two pedestrians: the native crop, the same
+  // mirrored and another context gave three plausible, distinct fills.
+  // on a cone in foliage a hole of 800 px came out as haze, 512 slightly
+  // hazy and 384 and less continued the foliage and the wall's edge. a
+  // third option with the cap at 512 was the worst of the three more
+  // often than not (Lucas, 2026-10-26), so no option goes above 384: the
+  // third differs by a tight context instead.
+  // the fourth of both sets is a diffusion from the hole's boundary: in
+  // smooth water around a fish the model painted broad lighter smudges,
+  // which no other context fixes. it is not gated on the ring, whose
+  // neighboring fish looks like structure to every measure; on texture it
+  // is plainly wrong and simply not picked. its context only sets the
+  // scale, so it is tight
+  static const float first[RETOUCH_PATCH_OPTIONS] = { 0.6f, 0.6f, 0.3f, 0.3f };
+  static const float again[RETOUCH_PATCH_OPTIONS] = { 0.3f, 0.9f, 1.5f, 0.3f };
+  static const int first_hole[RETOUCH_PATCH_OPTIONS] = { 384, 384, 384, 352 };
+  static const int again_hole[RETOUCH_PATCH_OPTIONS] = { 320, 384, 352, 352 };
+  const int flip = regenerate ? g_random_int_range(0, 2) : 0;
+  const int side = MAX(hole[2], hole[3]);
+  const int cx = hole[0] + hole[2] / 2, cy = hole[1] + hole[3] / 2;
+  for(int k = 0; k < RETOUCH_PATCH_OPTIONS; k++)
+  {
+    const float margin = regenerate ? again[k] + g_random_double_range(-0.1, 0.1) : first[k];
+    mirror[k] = regenerate ? (k + flip) & 1 : k == 1;
+    max_hole[k] = regenerate ? again_hole[k] : first_hole[k];
+    smooth[k] = k == 3;
+    const int s = side + 2 * MAX(128, (int)(margin * side));
+    int x0 = cx - s / 2, y0 = cy - s / 2, x1 = x0 + s, y1 = y0 + s;
+    // the whole of the shape's feather, with a little context around it
+    x0 = MIN(x0, box[0] - 16);
+    y0 = MIN(y0, box[1] - 16);
+    x1 = MAX(x1, box[0] + box[2] + 16);
+    y1 = MAX(y1, box[1] + box[3] + 16);
+    // keep the size near an edge by sliding inwards
+    if(x0 < 0) { x1 = MIN(W, x1 - x0); x0 = 0; }
+    if(y0 < 0) { y1 = MIN(H, y1 - y0); y0 = 0; }
+    if(x1 > W) { x0 = MAX(0, x0 - (x1 - W)); x1 = W; }
+    if(y1 > H) { y0 = MAX(0, y0 - (y1 - H)); y1 = H; }
+    crops[k][0] = x0;
+    crops[k][1] = y0;
+    crops[k][2] = x1 - x0;
+    crops[k][3] = y1 - y0;
+  }
+}
+
+// renders retouch's input around the shape at full resolution and fills it
+// four times. runs on a worker thread with the model lock held
+static void rt_gen_fill(rt_gen_t *gen, dt_job_t *job)
+{
+  dt_develop_t dev;
+  dt_dev_init(&dev, FALSE);
+  dt_dev_load_image(&dev, gen->imgid);
+
+  dt_mipmap_buffer_t buf;
+  dt_mipmap_cache_get(&buf, gen->imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
+
+  dt_dev_pixelpipe_t pipe;
+  gboolean have_pipe = FALSE;
+  float *mask = NULL, *srgb = NULL, *crop = NULL, *hole = NULL, *filled = NULL, *weight = NULL,
+        *patch = NULL, *lum = NULL;
+  int written = 0;
+
+  if(!buf.buf || !buf.width || !buf.height)
+  {
+    gen->error = g_strdup(_("retouch: cannot load the image to remove from"));
+    goto cleanup;
+  }
+  if(!dt_dev_pixelpipe_init_export(&pipe, buf.width, buf.height, IMAGEIO_FLOAT, FALSE))
+  {
+    gen->error = g_strdup(_("retouch: cannot render the image to remove from"));
+    goto cleanup;
+  }
+  have_pipe = TRUE;
+
+  // the export sequence: without the resync the nodes come out empty
+  dt_ioppr_resync_modules_order(&dev);
+  dt_dev_pixelpipe_set_input(&pipe, &dev, (float *)buf.buf, buf.width, buf.height, buf.iscale);
+  dt_dev_pixelpipe_create_nodes(&pipe, &dev);
+  dt_dev_pixelpipe_synch_all(&pipe, &dev);
+
+  // the pipe up to and including this retouch instance: its output is
+  // its input with the shapes before this one applied, as Lightroom lets
+  // a removal see the spots made before it
+  dt_dev_pixelpipe_iop_t *piece = NULL;
+  for(GList *n = pipe.nodes; n; n = g_list_next(n))
+  {
+    dt_dev_pixelpipe_iop_t *pc = n->data;
+    if(piece)
+      pc->enabled = FALSE;
+    else if(dt_iop_module_is(pc->module, "retouch")
+            && pc->module->multi_priority == gen->multi_priority)
+      piece = pc;
+  }
+  if(!piece || !piece->enabled)
+  {
+    gen->error = g_strdup(_("retouch: the module is not active in the image's history"));
+    goto cleanup;
+  }
+
+  dt_dev_pixelpipe_get_dimensions(&pipe, &dev, pipe.iwidth, pipe.iheight,
+                                  &pipe.processed_width, &pipe.processed_height);
+  const int W = pipe.processed_width, H = pipe.processed_height;
+
+  // the pipe copies the forms only when it processes
+  dt_masks_form_t *form = dt_masks_get_from_id_ext(dev.forms, gen->formid);
+  int mw = 0, mh = 0, mx = 0, my = 0;
+  if(form) dt_masks_get_mask(piece->module, piece, form, &mask, &mw, &mh, &mx, &my);
+  if(!mask)
+  {
+    gen->error = g_strdup(_("retouch: the shape to remove was not found"));
+    goto cleanup;
+  }
+
+  // mute this shape and the ones after it in this private copy
+  dt_iop_retouch_params_t *d = piece->data;
+  const dt_develop_blend_params_t *bp = piece->blendop_data;
+  const dt_masks_form_t *grp = dt_masks_get_from_id_ext(dev.forms, bp->mask_id);
+  gboolean later = FALSE;
+  for(const GList *l = grp ? grp->points : NULL; l; l = g_list_next(l))
+  {
+    const dt_masks_point_group_t *grpt = l->data;
+    later = later || grpt->formid == gen->formid;
+    const int index = rt_get_index_from_formid(d, grpt->formid);
+    if(later && index >= 0) d->rt_forms[index].scale = -1;
+  }
+
+  // the hole the model fills is everything the shape touches: the brush
+  // is hard, and a soft edge would only feed the object's own edge back
+  int hb[4] = { W, H, -1, -1 };
+  for(int y = 0; y < mh; y++)
+    for(int x = 0; x < mw; x++)
+    {
+      const float v = mask[(size_t)y * mw + x];
+      const int X = mx + x, Y = my + y;
+      if(v <= 1.0f / 255.0f || X < 0 || Y < 0 || X >= W || Y >= H) continue;
+      hb[0] = MIN(hb[0], X); hb[1] = MIN(hb[1], Y);
+      hb[2] = MAX(hb[2], X); hb[3] = MAX(hb[3], Y);
+    }
+  if(hb[2] < 0)
+  {
+    gen->error = g_strdup(_("retouch: the shape to remove is outside the image"));
+    goto cleanup;
+  }
+  hb[2] = hb[2] - hb[0] + 1;
+  hb[3] = hb[3] - hb[1] + 1;
+
+  // the stored patch is the hole plus the margin a fill reaches past it,
+  // which depends on the crops, which in turn cover the patch: a few
+  // rounds settle both. the margin is widest at the smallest model input
+  int box[4], crops[RETOUCH_PATCH_OPTIONS][4], max_hole[RETOUCH_PATCH_OPTIONS];
+  gboolean mirror[RETOUCH_PATCH_OPTIONS], smooth[RETOUCH_PATCH_OPTIONS];
+  int margin = 0;
+  for(int pass = 0; pass < 4; pass++)
+  {
+    box[0] = MAX(0, hb[0] - margin);
+    box[1] = MAX(0, hb[1] - margin);
+    box[2] = MIN(W, hb[0] + hb[2] + margin) - box[0];
+    box[3] = MIN(H, hb[1] + hb[3] + margin) - box[1];
+    rt_gen_crops(gen->regenerate, hb, box, W, H, crops, mirror, max_hole, smooth);
+    int need = 0;
+    for(int k = 0; k < RETOUCH_PATCH_OPTIONS; k++)
+      need = MAX(need, dt_inpaint_margin(crops[k][2], crops[k][3], MAX(hb[2], hb[3]),
+                                         RETOUCH_REMOVE_MODEL_SIDE_MIN, max_hole[k]));
+    if(need <= margin) break;
+    margin = need;
+  }
+  int U[4] = { W, H, 0, 0 };
+  for(int k = 0; k < RETOUCH_PATCH_OPTIONS; k++)
+  {
+    U[0] = MIN(U[0], crops[k][0]);
+    U[1] = MIN(U[1], crops[k][1]);
+    U[2] = MAX(U[2], crops[k][0] + crops[k][2]);
+    U[3] = MAX(U[3], crops[k][1] + crops[k][3]);
+  }
+  U[2] -= U[0];
+  U[3] -= U[1];
+
+  // one render covers all the crops
+  dt_control_job_set_progress_message(job, _("remove: rendering"));
+  dt_dev_pixelpipe_process_no_gamma(&pipe, &dev, U[0], U[1], U[2], U[3], 1.0f);
+  if(!pipe.backbuf || pipe.backbuf_width != U[2] || pipe.backbuf_height != U[3])
+  {
+    gen->error = g_strdup(_("retouch: rendering the image to remove from failed"));
+    goto cleanup;
+  }
+  const float *const rendered = (const float *)pipe.backbuf;
+  const size_t un = (size_t)U[2] * U[3];
+
+  // the model gets the pipe's own RGB (camera RGB in the default order)
+  // with the sRGB curve, exposed to put the context's median at middle
+  // gray. no matrix to sRGB: saturated colors fall outside it and clip,
+  // and the fill pasted back through the inverse comes out lighter and
+  // blotchy. the gain keeps the ring around the hole below 1, so the fill
+  // can reach its brightest values
+  srgb = dt_alloc_align_float(un * 3);
+  lum = dt_alloc_align_float(un);
+  float *peak = dt_alloc_align_float(un);
+  if(!srgb || !lum || !peak)
+  {
+    dt_free_align(peak);
+    gen->error = g_strdup(_("retouch: out of memory"));
+    goto cleanup;
+  }
+  size_t nlum = 0, npeak = 0;
+  for(int y = 0; y < U[3]; y++)
+    for(int x = 0; x < U[2]; x++)
+    {
+      const size_t k = (size_t)y * U[2] + x;
+      const float *in = rendered + 4 * k;
+      float *o = srgb + 3 * k;
+      for(int c = 0; c < 3; c++) o[c] = in[c];
+      const int X = U[0] + x - mx, Y = U[1] + y - my;
+      const gboolean in_shape = X >= 0 && Y >= 0 && X < mw && Y < mh
+                                && mask[(size_t)Y * mw + X] > 1.0f / 255.0f;
+      if(in_shape) continue;
+      const float Y709 = 0.2126f * o[0] + 0.7152f * o[1] + 0.0722f * o[2];
+      if(Y709 > 0.0f) lum[nlum++] = Y709;
+      const int bx = U[0] + x - box[0], by = U[1] + y - box[1];
+      if(bx >= 0 && by >= 0 && bx < box[2] && by < box[3])
+        peak[npeak++] = fmaxf(o[0], fmaxf(o[1], o[2]));
+    }
+  const float median = rt_median(lum, nlum);
+  const float ring_peak = rt_percentile(peak, npeak, 0.99f);
+  dt_free_align(peak);
+  float gain = median > 0.0f ? 0.18f / median : 1.0f;
+  if(ring_peak > 0.0f) gain = fminf(gain, 0.95f / ring_peak);
+  gain = CLAMP(gain, 0.25f, 16.0f);
+  DT_OMP_FOR()
+  for(size_t k = 0; k < un * 3; k++)
+    srgb[k] = rt_linear_to_srgb(CLIP(srgb[k] * gain));
+
+  const size_t max_crop = (size_t)U[2] * U[3];
+  crop = dt_alloc_align_float(max_crop * 3);
+  filled = dt_alloc_align_float(max_crop * 3);
+  hole = dt_alloc_align_float(max_crop);
+  weight = dt_alloc_align_float(max_crop);
+  patch = dt_alloc_align_float((size_t)box[2] * box[3] * 4);
+  if(!crop || !filled || !hole || !weight || !patch)
+  {
+    gen->error = g_strdup(_("retouch: out of memory"));
+    goto cleanup;
+  }
+
+  int model_size = 0;
+  gen->patch.smooth = -1;
+  for(int k = 0; k < RETOUCH_PATCH_OPTIONS; k++)
+  {
+    if(g_atomic_int_get(&_gen_cancel)
+       || dt_control_job_get_state(job) == DT_JOB_STATE_CANCELLED)
+      break;
+    dt_control_job_set_progress_message(job, _("remove: option %d of %d"),
+                                        k + 1, RETOUCH_PATCH_OPTIONS);
+    dt_control_job_set_progress(job, (double)k / RETOUCH_PATCH_OPTIONS);
+
+    const int cw = crops[k][2], ch = crops[k][3];
+    const int ox = crops[k][0] - U[0], oy = crops[k][1] - U[1];
+    for(int y = 0; y < ch; y++)
+    {
+      memcpy(crop + 3 * (size_t)y * cw, srgb + 3 * ((size_t)(y + oy) * U[2] + ox),
+             sizeof(float) * 3 * cw);
+      for(int x = 0; x < cw; x++)
+      {
+        const int X = crops[k][0] + x - mx, Y = crops[k][1] + y - my;
+        const float v = (X >= 0 && Y >= 0 && X < mw && Y < mh) ? mask[(size_t)Y * mw + X] : 0.0f;
+        hole[(size_t)y * cw + x] = v > 1.0f / 255.0f ? 1.0f : 0.0f;
+      }
+    }
+
+    // the GPU may be short of memory next to darktable's own pipes: then a
+    // smaller input
+    int side = 0;
+    if(smooth[k])
+      side = dt_inpaint_fill_smooth(crop, hole, cw, ch, RETOUCH_REMOVE_MODEL_SIDE,
+                                    max_hole[k], filled, weight);
+    for(int max_side = RETOUCH_REMOVE_MODEL_SIDE;
+        !smooth[k] && !side && max_side >= RETOUCH_REMOVE_MODEL_SIDE_MIN;
+        max_side -= 512)
+      side = dt_inpaint_fill(_inpaint, crop, hole, cw, ch, max_side, max_hole[k],
+                             mirror[k], filled, weight);
+    if(!side) continue;
+    if(!smooth[k]) model_size = MAX(model_size, side);
+
+    // the fill's weight goes with it as alpha: the pipes paste by it
+    const int bx = box[0] - crops[k][0], by = box[1] - crops[k][1];
+    for(int y = 0; y < box[3]; y++)
+      for(int x = 0; x < box[2]; x++)
+      {
+        const size_t f = (size_t)(y + by) * cw + bx + x;
+        float *o = patch + 4 * ((size_t)y * box[2] + x);
+        for(int c = 0; c < 3; c++) o[c] = filled[3 * f + c];
+        o[3] = weight[f];
+      }
+
+    dt_dtdata_ref_t ref;
+    if(dt_dtdata_write_rgba(gen->imgid, DT_DTDATA_KIND_PATCH, DT_DTDATA_ORIGIN_AUTHORITATIVE,
+                            smooth[k] ? "smooth diffusion" : dt_inpaint_producer(_inpaint),
+                            patch, box[2], box[3], 8, &ref))
+    {
+      memcpy(gen->patch.option[written].entry, ref.entry, sizeof(ref.entry));
+      if(smooth[k]) gen->patch.smooth = written;
+      written++;
+    }
+  }
+
+  if(!written && !gen->error)
+    gen->error = g_strdup(dt_dtdata_enabled()
+                          ? _("retouch: the remove model failed, see the log with -d ai")
+                          : _("retouch: removing needs sidecar files, which are set to never"));
+
+  gen->patch.formid = gen->formid;
+  gen->patch.chosen = 0;
+  gen->patch.n_options = written;
+  memcpy(gen->patch.box, box, sizeof(box));
+  gen->patch.gain = gain;
+  gen->patch.model_size = model_size;
+  gen->patch.image = rt_image_signature(&dev.image_storage);
+  gen->patch.distort_hash = gen->distort_hash;
+  g_strlcpy(gen->patch.producer, dt_inpaint_producer(_inpaint), sizeof(gen->patch.producer));
+
+cleanup:
+  dt_free_align(mask);
+  dt_free_align(srgb);
+  dt_free_align(lum);
+  dt_free_align(crop);
+  dt_free_align(hole);
+  dt_free_align(filled);
+  dt_free_align(weight);
+  dt_free_align(patch);
+  if(have_pipe) dt_dev_pixelpipe_cleanup(&pipe);
+  dt_mipmap_cache_release(&buf);
+  dt_dev_cleanup(&dev);
+}
+
+static gboolean rt_gen_done(gpointer data);
+
+static int32_t rt_gen_job_run(dt_job_t *job)
+{
+  rt_gen_t *gen = dt_control_job_get_params(job);
+  g_mutex_lock(&_inpaint_lock);
+  if(!_inpaint) _inpaint = dt_inpaint_load();
+  if(_inpaint)
+    rt_gen_fill(gen, job);
+  else
+    gen->error = g_strdup(_("retouch: no remove model is installed, or AI is disabled in preferences"));
+  g_mutex_unlock(&_inpaint_lock);
+  g_idle_add(rt_gen_done, gen);
+  return 0;
+}
+
+static void rt_gen_start_next(void)
+{
+  while(!_gen_running && _gen_queue)
+  {
+    rt_gen_t *gen = _gen_queue->data;
+    _gen_queue = g_list_delete_link(_gen_queue, _gen_queue);
+    dt_develop_t *dev = darktable.develop;
+    if(!dev || dev->image_storage.id != gen->imgid)
+    {
+      g_free(gen);
+      continue;
+    }
+    // the job loads the history from the database
+    dt_dev_write_history(dev);
+    gen->distort_hash = (uint32_t)dt_masks_pixel_distort_hash(dev);
+    g_atomic_int_set(&_gen_cancel, 0);
+    if(_inpaint_release)
+    {
+      g_source_remove(_inpaint_release);
+      _inpaint_release = 0;
+    }
+    _gen_running = gen;
+    dt_job_t *job = dt_control_job_create(rt_gen_job_run, "retouch remove");
+    dt_control_job_set_params(job, gen, NULL);
+    dt_control_job_add_progress(job, _("remove"), TRUE);
+    dt_control_add_job(DT_JOB_QUEUE_USER_FG, job);
+  }
+}
+
+static gboolean rt_gen_start_idle(gpointer data)
+{
+  rt_gen_start_next();
+  return G_SOURCE_REMOVE;
+}
+
+static void rt_gen_request(dt_iop_module_t *self,
+                           const dt_mask_id_t formid,
+                           const gboolean regenerate)
+{
+  if(!darktable.develop || rt_gen_running_for(formid)) return;
+  rt_gen_t *gen = g_new0(rt_gen_t, 1);
+  gen->self = self;
+  gen->multi_priority = self->multi_priority;
+  gen->imgid = darktable.develop->image_storage.id;
+  gen->formid = formid;
+  gen->regenerate = regenerate;
+  _gen_queue = g_list_append(_gen_queue, gen);
+  dt_iop_retouch_gui_data_t *g = self->gui_data;
+  if(g) g->strip_formid = formid;
+  dt_control_log(_("generating remove options..."));
+  // the history item of the stroke is still being made
+  g_idle_add(rt_gen_start_idle, NULL);
+}
+
+// the module a request came from, if it still shows the same image
+static dt_iop_module_t *rt_gen_module(const rt_gen_t *gen)
+{
+  const dt_develop_t *dev = darktable.develop;
+  if(!dev || dev->image_storage.id != gen->imgid) return NULL;
+  for(const GList *l = dev->iop; l; l = g_list_next(l))
+    if(l->data == gen->self && gen->self->gui_data
+       && dt_iop_module_is(gen->self, "retouch")
+       && gen->self->multi_priority == gen->multi_priority)
+      return gen->self;
+  return NULL;
+}
+
+static gboolean rt_gen_done(gpointer data)
+{
+  rt_gen_t *gen = data;
+  if(_gen_running == gen) _gen_running = NULL;
+  dt_iop_module_t *self = rt_gen_module(gen);
+
+  if(gen->error)
+  {
+    dt_control_log("%s", gen->error);
+    dt_print(DT_DEBUG_ALWAYS, "[retouch] remove shape %d of image %d: %s",
+             gen->formid, gen->imgid, gen->error);
+  }
+  if(self && gen->patch.n_options > 0)
+  {
+    dt_iop_retouch_params_t *p = self->params;
+    dt_iop_retouch_gui_data_t *g = self->gui_data;
+    const int index = rt_get_index_from_formid(p, gen->formid);
+    int slot = rt_get_patch_index(p, gen->formid);
+    for(int i = 0; slot < 0 && i < RETOUCH_NO_PATCHES; i++)
+      if(p->rt_patches[i].formid == NO_MASKID) slot = i;
+    // a shape deleted meanwhile leaves its entries to the sidecar sweep
+    if(index >= 0 && p->rt_forms[index].algorithm == DT_IOP_RETOUCH_REMOVE)
+    {
+      if(slot < 0)
+        dt_control_log(_("retouch: at most %d removals per image"), RETOUCH_NO_PATCHES);
+      else
+      {
+        p->rt_patches[slot] = gen->patch;
+        g->strip_formid = gen->formid;
+        dt_dev_add_history_item(darktable.develop, self, TRUE);
+      }
+    }
+  }
+  if(self) rt_update_remove_strip(self);
+
+  g_free(gen->error);
+  g_free(gen);
+
+  if(_inpaint_release) g_source_remove(_inpaint_release);
+  _inpaint_release = g_timeout_add_seconds(120, rt_gen_release_model, NULL);
+  rt_gen_start_next();
+  return G_SOURCE_REMOVE;
+}
+
+static void rt_regenerate_callback(GtkButton *button, dt_iop_module_t *self)
+{
+  if(dt_atomic_get_int(&darktable.gui->reset) != 0) return;
+  dt_iop_retouch_gui_data_t *g = self->gui_data;
+  const dt_iop_retouch_params_t *p = self->params;
+  const int index = rt_get_index_from_formid(p, g->strip_formid);
+  if(index < 0 || p->rt_forms[index].algorithm != DT_IOP_RETOUCH_REMOVE)
+  {
+    dt_control_log(_("select a remove shape to regenerate"));
+    return;
+  }
+  rt_gen_request(self, g->strip_formid, rt_get_patch_index(p, g->strip_formid) >= 0);
+  rt_update_remove_strip(self);
+}
+
+#endif // HAVE_AI
+
+// the strip's thumbnail of an option, made once per entry
+static cairo_surface_t *rt_option_thumb(dt_iop_module_t *self, const int k, const char *entry)
+{
+  dt_iop_retouch_gui_data_t *g = self->gui_data;
+  if(g->thumb[k] && !strncmp(g->thumb_entry[k], entry, DT_DTDATA_ENTRY_LEN))
+    return g->thumb[k];
+
+  if(g->thumb[k]) cairo_surface_destroy(g->thumb[k]);
+  g->thumb[k] = NULL;
+  g->thumb_entry[k][0] = 0;
+
+  rt_patch_pixels_t *px = rt_patch_get(self->dev->image_storage.id, entry, NULL);
+  if(!px) return NULL;
+  const int step = MAX(1, MAX(px->width, px->height) / 256);
+  const int tw = MAX(1, px->width / step), th = MAX(1, px->height / step);
+  cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, tw, th);
+  const int stride = cairo_image_surface_get_stride(surf);
+  uint8_t *data = cairo_image_surface_get_data(surf);
+  cairo_surface_flush(surf);
+  for(int y = 0; y < th; y++)
+  {
+    uint32_t *row = (uint32_t *)(data + (size_t)y * stride);
+    for(int x = 0; x < tw; x++)
+    {
+      const float *c = px->rgba + 4 * ((size_t)y * step * px->width + (size_t)x * step);
+      uint32_t v = 0;
+      for(int i = 0; i < 3; i++)
+        v = (v << 8) | (uint8_t)(CLIP(rt_linear_to_srgb(c[i])) * 255.0f + 0.5f);
+      row[x] = v;
+    }
+  }
+  cairo_surface_mark_dirty(surf);
+  rt_patch_unref(px);
+  g->thumb[k] = surf;
+  g_strlcpy(g->thumb_entry[k], entry, sizeof(g->thumb_entry[k]));
+  return surf;
+}
+
+static gboolean rt_option_draw(GtkWidget *widget, cairo_t *cr, dt_iop_module_t *self)
+{
+  dt_iop_retouch_gui_data_t *g = self->gui_data;
+  const dt_iop_retouch_params_t *p = self->params;
+  int k = 0;
+  while(k < RETOUCH_PATCH_OPTIONS && g->area_option[k] != widget) k++;
+  if(k == RETOUCH_PATCH_OPTIONS) return FALSE;
+
+  GtkAllocation a;
+  gtk_widget_get_allocation(widget, &a);
+  const double inset = DT_PIXEL_APPLY_DPI(3);
+
+  const int slot = rt_get_patch_index(p, g->strip_formid);
+  const dt_iop_retouch_patch_t *pt = slot >= 0 ? &p->rt_patches[slot] : NULL;
+  cairo_surface_t *surf = pt && k < pt->n_options
+    ? rt_option_thumb(self, k, pt->option[k].entry) : NULL;
+
+  cairo_set_source_rgba(cr, 0.5, 0.5, 0.5, 0.15);
+  cairo_rectangle(cr, inset, inset, a.width - 2 * inset, a.height - 2 * inset);
+  cairo_fill(cr);
+
+  if(surf)
+  {
+    const int sw = cairo_image_surface_get_width(surf), sh = cairo_image_surface_get_height(surf);
+    const double fit = fmin((a.width - 2 * inset) / sw, (a.height - 2 * inset) / sh);
+    cairo_save(cr);
+    cairo_translate(cr, (a.width - sw * fit) / 2.0, (a.height - sh * fit) / 2.0);
+    cairo_scale(cr, fit, fit);
+    cairo_set_source_surface(cr, surf, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_paint(cr);
+    cairo_restore(cr);
+  }
+
+  if(pt && k == CLAMP(pt->chosen, 0, MAX(pt->n_options, 1) - 1) && surf)
+  {
+    GdkRGBA fg;
+    gtk_style_context_get_color(gtk_widget_get_style_context(widget),
+                                gtk_widget_get_state_flags(widget), &fg);
+    gdk_cairo_set_source_rgba(cr, &fg);
+    cairo_set_line_width(cr, DT_PIXEL_APPLY_DPI(2));
+    cairo_rectangle(cr, inset / 2, inset / 2, a.width - inset, a.height - inset);
+    cairo_stroke(cr);
+  }
+  return TRUE;
+}
+
+static void rt_set_option(dt_iop_module_t *self, const int option)
+{
+  dt_iop_retouch_gui_data_t *g = self->gui_data;
+  dt_iop_retouch_params_t *p = self->params;
+  const int slot = rt_get_patch_index(p, g->strip_formid);
+  if(slot < 0) return;
+  dt_iop_retouch_patch_t *pt = &p->rt_patches[slot];
+  if(option < 0 || option >= pt->n_options || option == pt->chosen) return;
+  pt->chosen = option;
+  dt_dev_add_history_item(darktable.develop, self, TRUE);
+  rt_update_remove_strip(self);
+}
+
+static void rt_option_click(GtkGestureSingle *gesture,
+                            int n_press,
+                            double x,
+                            double y,
+                            dt_iop_module_t *self)
+{
+  if(dt_atomic_get_int(&darktable.gui->reset) != 0) return;
+  dt_iop_retouch_gui_data_t *g = self->gui_data;
+  GtkWidget *widget = dt_gui_get_widget(gesture);
+  for(int k = 0; k < RETOUCH_PATCH_OPTIONS; k++)
+    if(g->area_option[k] == widget) rt_set_option(self, k);
+}
+
+static void rt_next_option_callback(GtkButton *button, dt_iop_module_t *self)
+{
+  if(dt_atomic_get_int(&darktable.gui->reset) != 0) return;
+  dt_iop_retouch_gui_data_t *g = self->gui_data;
+  const dt_iop_retouch_params_t *p = self->params;
+  const int slot = rt_get_patch_index(p, g->strip_formid);
+  if(slot < 0 || p->rt_patches[slot].n_options < 2) return;
+  rt_set_option(self, (p->rt_patches[slot].chosen + 1) % p->rt_patches[slot].n_options);
+}
+
+static void rt_update_remove_strip(dt_iop_module_t *self)
+{
+  dt_iop_retouch_gui_data_t *g = self->gui_data;
+  if(!g || !g->vbox_remove) return;
+  const dt_iop_retouch_params_t *p = self->params;
+
+  // a strip for a shape that is gone shows nothing
+  if(rt_get_index_from_formid(p, g->strip_formid) < 0) g->strip_formid = NO_MASKID;
+  const int slot = rt_get_patch_index(p, g->strip_formid);
+  const dt_iop_retouch_patch_t *pt = slot >= 0 ? &p->rt_patches[slot] : NULL;
+
+  const char *status = NULL;
+  gchar *tooltip = NULL;
+#ifdef HAVE_AI
+  const gboolean busy = dt_is_valid_maskid(g->strip_formid) && rt_gen_running_for(g->strip_formid);
+  gtk_widget_set_sensitive(g->bt_regenerate, dt_is_valid_maskid(g->strip_formid) && !busy);
+  if(busy)
+    status = _("generating options...");
+  else if(pt && pt->distort_hash != (uint32_t)dt_masks_pixel_distort_hash(self->dev))
+    status = _("made before a geometry change, regenerate");
+  else
+#endif
+  if(pt && pt->image != rt_image_signature(&self->dev->image_storage))
+    status = _("made for another image, regenerate");
+  else if(dt_is_valid_maskid(g->strip_formid) && (!pt || pt->n_options == 0))
+    status = _("no fill yet, regenerate");
+  else if(!dt_is_valid_maskid(g->strip_formid))
+    status = _("paint over what to remove");
+
+  if(pt && pt->n_options > 0)
+    tooltip = g_strdup_printf(_("click to use this fill\nmade by %s at %d px"),
+                              pt->producer, pt->model_size);
+  for(int k = 0; k < RETOUCH_PATCH_OPTIONS; k++)
+  {
+    const gboolean smooth = pt && k == pt->smooth && k < pt->n_options;
+    gtk_widget_set_tooltip_text(g->area_option[k],
+                                smooth ? _("click to use this fill\n"
+                                           "smooth, from the colors around the hole, no model")
+                                       : tooltip);
+    gtk_widget_queue_draw(g->area_option[k]);
+  }
+  g_free(tooltip);
+
+  gtk_widget_set_sensitive(g->bt_next_option, pt && pt->n_options > 1);
+  gtk_label_set_text(g->lbl_remove, status ? status : "");
+  gtk_widget_set_visible(GTK_WIDGET(g->lbl_remove), status != NULL);
 }
 
 //---------------------------------------------------------------------------------
@@ -1964,8 +3232,10 @@ static void rt_add_shape_callback(GtkGestureSingle *gesture,
 
   dt_iop_color_picker_reset(self, TRUE);
 
-  const gboolean creation_continuous =
-    dt_modifier_is(dt_gui_current_state(gesture), GDK_CONTROL_MASK);
+  // the lightroom workflow keeps the tool active as Lightroom's healing tool
+  // does, until a right click; ctrl+click there adds a single shape
+  const gboolean ctrl = dt_modifier_is(dt_gui_current_state(gesture), GDK_CONTROL_MASK);
+  const gboolean creation_continuous = dt_is_camera_profile_workflow() ? !ctrl : ctrl;
 
   rt_add_shape(widget, creation_continuous, self);
 
@@ -2002,6 +3272,8 @@ static void rt_select_algorithm_callback(GtkGestureSingle *gesture,
     new_algo = DT_IOP_RETOUCH_HEAL;
   else if(widget == g->bt_fill)
     new_algo = DT_IOP_RETOUCH_FILL;
+  else if(widget == g->bt_remove)
+    new_algo = DT_IOP_RETOUCH_REMOVE;
 
   // check if we have to do something
   gboolean accept = TRUE;
@@ -2013,8 +3285,11 @@ static void rt_select_algorithm_callback(GtkGestureSingle *gesture,
   {
     if(new_algo != p->rt_forms[index].algorithm)
     {
-      // we restrict changes to clone<->heal and blur<->fill
-      if((new_algo == DT_IOP_RETOUCH_CLONE
+      // we restrict changes to clone<->heal and blur<->fill. a remove shape
+      // has stored fills and no source, so it changes only by redrawing it
+      if(new_algo == DT_IOP_RETOUCH_REMOVE
+         || p->rt_forms[index].algorithm == DT_IOP_RETOUCH_REMOVE
+         || (new_algo == DT_IOP_RETOUCH_CLONE
           && p->rt_forms[index].algorithm != DT_IOP_RETOUCH_HEAL)
          || (new_algo == DT_IOP_RETOUCH_HEAL
              && p->rt_forms[index].algorithm != DT_IOP_RETOUCH_CLONE)
@@ -2030,6 +3305,7 @@ static void rt_select_algorithm_callback(GtkGestureSingle *gesture,
 
   if(accept)
     p->algorithm = new_algo;
+  rt_brush_conf_sync(p->algorithm == DT_IOP_RETOUCH_REMOVE);
 
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->bt_clone),
                                (p->algorithm == DT_IOP_RETOUCH_CLONE));
@@ -2039,11 +3315,19 @@ static void rt_select_algorithm_callback(GtkGestureSingle *gesture,
                                (p->algorithm == DT_IOP_RETOUCH_BLUR));
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->bt_fill),
                                (p->algorithm == DT_IOP_RETOUCH_FILL));
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->bt_remove),
+                               (p->algorithm == DT_IOP_RETOUCH_REMOVE));
 
   rt_show_hide_controls(self);
+  rt_update_remove_strip(self);
 
   if(!accept)
     return;
+
+#ifdef HAVE_AI
+  if(p->algorithm == DT_IOP_RETOUCH_REMOVE && !dt_inpaint_available())
+    dt_control_log(_("no remove model is installed, or AI is disabled in preferences"));
+#endif
 
   if(index >= 0 && dt_modifier_is(state, GDK_CONTROL_MASK))
   {
@@ -2093,6 +3377,8 @@ static void rt_select_algorithm_callback(GtkGestureSingle *gesture,
       dt_control_log(_("default tool changed to %s"), _("fill"));
     else if(p->algorithm == DT_IOP_RETOUCH_BLUR)
       dt_control_log(_("default tool changed to %s"), _("blur"));
+    else if(p->algorithm == DT_IOP_RETOUCH_REMOVE)
+      dt_control_log(_("default tool changed to %s"), _("remove"));
   }
 }
 
@@ -2194,6 +3480,16 @@ void masks_selection_changed(dt_iop_module_t *self, const int form_selected_id)
   dt_iop_gui_leave_critical_section(self);
 }
 
+static dt_iop_retouch_algo_type_t rt_default_algorithm(void)
+{
+  const dt_iop_retouch_algo_type_t algo = dt_conf_get_int("plugins/darkroom/retouch/default_algo");
+#ifndef HAVE_AI
+  // made the default by a build that can make fills
+  if(algo == DT_IOP_RETOUCH_REMOVE) return DT_IOP_RETOUCH_HEAL;
+#endif
+  return algo;
+}
+
 void init(dt_iop_module_t *self)
 {
   dt_iop_default_init(self);
@@ -2203,11 +3499,55 @@ void init(dt_iop_module_t *self)
   d->preview_levels[0] = RETOUCH_PREVIEW_LVL_MIN;
   d->preview_levels[1] = 0.f;
   d->preview_levels[2] = RETOUCH_PREVIEW_LVL_MAX;
-  d->algorithm = dt_conf_get_int("plugins/darkroom/retouch/default_algo");
+  d->algorithm = rt_default_algorithm();
+}
+
+// the patch entries a history item references, for the sidecar sweep
+static int rt_scan_patches(const void *params,
+                           const size_t size,
+                           const int version,
+                           GList **entries)
+{
+  if(version < 4) return 0;
+  // the blob is sqlite's and carries no alignment: copy rather than cast
+  dt_iop_retouch_patch_t patches[RETOUCH_NO_PATCHES];
+  if(version == 4 && size == sizeof(dt_iop_retouch_params_v4_t))
+  {
+    dt_iop_retouch_patch_v4_t old[RETOUCH_NO_PATCHES];
+    memcpy(old, (const char *)params + offsetof(dt_iop_retouch_params_v4_t, rt_patches),
+           sizeof(old));
+    memset(patches, 0, sizeof(patches));
+    for(int i = 0; i < RETOUCH_NO_PATCHES; i++)
+    {
+      patches[i].formid = old[i].formid;
+      patches[i].n_options = MIN(old[i].n_options, 3);
+      memcpy(patches[i].option, old[i].option, sizeof(old[i].option));
+    }
+  }
+  else if(version == 5 && size == sizeof(dt_iop_retouch_params_t))
+    memcpy(patches, (const char *)params + offsetof(dt_iop_retouch_params_t, rt_patches),
+           sizeof(patches));
+  else
+    return -1;
+  int n = 0;
+  for(int i = 0; i < RETOUCH_NO_PATCHES; i++)
+  {
+    if(patches[i].formid == NO_MASKID) continue;
+    for(int k = 0; k < MIN(patches[i].n_options, RETOUCH_PATCH_OPTIONS); k++)
+      if(patches[i].option[k].entry[0])
+      {
+        *entries = g_list_prepend(*entries, g_strndup(patches[i].option[k].entry,
+                                                      DT_DTDATA_ENTRY_LEN));
+        n++;
+      }
+  }
+  return n;
 }
 
 void init_global(dt_iop_module_so_t *self)
 {
+  dt_dtdata_register_scanner_list(self->op, 1u << DT_DTDATA_KIND_PATCH, rt_scan_patches);
+
   const int program = 21; // retouch.cl, from programs.conf
   dt_iop_retouch_global_data_t *gd = malloc(sizeof(dt_iop_retouch_global_data_t));
   self->data = gd;
@@ -2247,6 +3587,7 @@ void cleanup_global(dt_iop_module_so_t *self)
   dt_opencl_free_kernel(gd->kernel_retouch_image_rgb2lab);
   dt_opencl_free_kernel(gd->kernel_retouch_image_lab2rgb);
   dt_opencl_free_kernel(gd->kernel_retouch_copy_mask_to_alpha);
+  rt_patch_cache_cleanup();
 
   free(self->data);
   self->data = NULL;
@@ -2261,6 +3602,9 @@ void gui_focus(dt_iop_module_t *self, const gboolean in)
 
     if(in)
     {
+      const dt_iop_retouch_params_t *p = self->params;
+      rt_brush_conf_sync(p->algorithm == DT_IOP_RETOUCH_REMOVE);
+
       dt_iop_gui_blend_data_t *bd = self->blend_data;
       //only show shapes if shapes exist
       dt_masks_form_t *grp =
@@ -2394,6 +3738,9 @@ void gui_update(dt_iop_module_t *self)
                                p->algorithm == DT_IOP_RETOUCH_HEAL);
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->bt_fill),
                                p->algorithm == DT_IOP_RETOUCH_FILL);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->bt_remove),
+                               p->algorithm == DT_IOP_RETOUCH_REMOVE);
+  rt_brush_conf_sync(p->algorithm == DT_IOP_RETOUCH_REMOVE);
 
   // update shapes toolbar
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->bt_circle),
@@ -2430,6 +3777,7 @@ void gui_update(dt_iop_module_t *self)
 
   // show/hide some fields
   rt_show_hide_controls(self);
+  rt_update_remove_strip(self);
 
   // update edit shapes status
   dt_iop_gui_blend_data_t *bd = self->blend_data;
@@ -2477,7 +3825,12 @@ void change_image(dt_iop_module_t *self)
     g->curr_scale = -1;
     g->lower_cursor = g->upper_cursor = FALSE;
     g->lower_margin = g->upper_margin = FALSE;
+    g->strip_formid = NO_MASKID;
   }
+#ifdef HAVE_AI
+  // fills for the image left would be dropped when they arrive
+  if(_gen_running && _gen_running->self == self) g_atomic_int_set(&_gen_cancel, 1);
+#endif
 }
 
 void gui_init(dt_iop_module_t *self)
@@ -2536,6 +3889,11 @@ void gui_init(dt_iop_module_t *self)
       G_CALLBACK(rt_select_algorithm_callback),
       TRUE, 0, 0, dtgtk_cairo_paint_tool_fill, hbox_algo);
 
+  g->bt_remove = dt_iop_togglebutton_new(
+      self, N_("tools"), N_("activate remove tool"), NULL,
+      G_CALLBACK(rt_select_algorithm_callback),
+      TRUE, 0, 0, dtgtk_cairo_paint_wand, hbox_algo);
+
   g->bt_clone = dt_iop_togglebutton_new(
       self, N_("tools"), N_("activate cloning tool"), NULL,
       G_CALLBACK(rt_select_algorithm_callback),
@@ -2554,6 +3912,14 @@ void gui_init(dt_iop_module_t *self)
   gtk_widget_set_tooltip_text(g->bt_fill , dt_buf_printf(b, "%s\n%s\n%s", _("activate fill tool"), c, s));
   gtk_widget_set_tooltip_text(g->bt_clone, dt_buf_printf(b, "%s\n%s\n%s", _("activate cloning tool"), c, s));
   gtk_widget_set_tooltip_text(g->bt_heal , dt_buf_printf(b, "%s\n%s\n%s", _("activate healing tool"), c, s));
+  gtk_widget_set_tooltip_text(g->bt_remove, dt_buf_printf(b, "%s\n%s\n%s",
+                              _("activate remove tool: paint over an object with a hard brush,\n"
+                                "an AI model offers three fills and a smooth one to choose from"), c, s));
+#ifndef HAVE_AI
+  // without the model no new removal can be made; existing ones still render
+  gtk_widget_set_no_show_all(g->bt_remove, TRUE);
+  gtk_widget_set_visible(g->bt_remove, FALSE);
+#endif
 
   // wavelet decompose bar labels
   GtkWidget *grid_wd_labels = gtk_grid_new();
@@ -2728,6 +4094,36 @@ void gui_init(dt_iop_module_t *self)
   dt_bauhaus_slider_set_format(g->sl_blur_radius, _(" px"));
   gtk_widget_set_tooltip_text(g->sl_blur_radius, _("radius of the selected blur type"));
 
+  // remove: the fills of the selected remove shape
+  GtkWidget *strip = dt_gui_hbox();
+  for(int k = 0; k < RETOUCH_PATCH_OPTIONS; k++)
+  {
+    g->area_option[k] = dtgtk_drawing_area_new_with_aspect_ratio(1.0);
+    g_signal_connect(G_OBJECT(g->area_option[k]), "draw", G_CALLBACK(rt_option_draw), self);
+    dt_gui_connect_click(g->area_option[k], rt_option_click, NULL, self);
+    dt_gui_box_add(strip, dt_gui_expand(g->area_option[k]));
+  }
+  GtkWidget *hbox_remove = dt_gui_hbox();
+#ifdef HAVE_AI
+  g->bt_regenerate = dt_iop_button_new(self, N_("regenerate"),
+                                       G_CALLBACK(rt_regenerate_callback), FALSE, 0, 0,
+                                       dtgtk_cairo_paint_refresh, 0, hbox_remove);
+  gtk_widget_set_tooltip_text(g->bt_regenerate,
+                              _("make three new fills for the selected remove shape"));
+#endif
+  g->bt_next_option = dt_iop_button_new(self, N_("next remove option"),
+                                        G_CALLBACK(rt_next_option_callback), FALSE, 0, 0,
+                                        dtgtk_cairo_paint_solid_arrow, CPF_DIRECTION_RIGHT,
+                                        hbox_remove);
+  gtk_widget_set_tooltip_text(g->bt_next_option,
+                              _("show the next fill of the selected remove shape"));
+  g->lbl_remove = GTK_LABEL(dt_ui_label_new(""));
+  gtk_label_set_ellipsize(g->lbl_remove, PANGO_ELLIPSIZE_END);
+  gtk_widget_set_no_show_all(GTK_WIDGET(g->lbl_remove), TRUE);
+  g->vbox_remove = dt_gui_vbox(strip, hbox_remove, g->lbl_remove);
+  gtk_widget_show_all(g->vbox_remove);
+  gtk_widget_set_no_show_all(g->vbox_remove, TRUE);
+
   // mask opacity
   g->sl_mask_opacity = dt_bauhaus_slider_new_with_range(self, 0.0, 1.0, 0, 1., 3);
   dt_bauhaus_widget_set_label(g->sl_mask_opacity, NULL, N_("mask opacity"));
@@ -2737,19 +4133,58 @@ void gui_init(dt_iop_module_t *self)
   g_signal_connect(G_OBJECT(g->sl_mask_opacity), "value-changed",
                    G_CALLBACK(rt_mask_opacity_callback), self);
 
+  GtkWidget *wavelet_label = dt_ui_section_label_new(C_("section", "wavelet decompose"));
+  GtkWidget *wavelet_toolbar =
+    dt_gui_hbox(scale_start, dt_gui_expand(scale_middle), dt_gui_expand(scale_end));
+
   // start building top level widget
   self->widget = dt_gui_vbox
     (dt_ui_section_label_new(C_("section", "retouch tools")),
      hbox_shapes, hbox_algo,
-     dt_ui_section_label_new(C_("section", "wavelet decompose")),
-     grid_wd_labels, g->wd_bar,
-     dt_gui_hbox(scale_start, dt_gui_expand(scale_middle), dt_gui_expand(scale_end)),
+     wavelet_label, grid_wd_labels, g->wd_bar, wavelet_toolbar,
      g->vbox_preview_scale,
      dt_ui_section_label_new(C_("section", "shapes")),
-     hbox_shape_sel, g->vbox_blur, g->vbox_fill, g->sl_mask_opacity);
+     hbox_shape_sel, g->vbox_blur, g->vbox_fill, g->vbox_remove, g->sl_mask_opacity);
+
+  // the lightroom workflow keeps what Lightroom's healing tool has: the brush,
+  // heal and clone. Edits made with the hidden tools still render
+  if(dt_is_camera_profile_workflow())
+  {
+    GtkWidget *unused[] = { g->bt_circle, g->bt_ellipse, g->bt_path,
+                            g->bt_blur, g->bt_fill,
+                            wavelet_label, grid_wd_labels, g->wd_bar, wavelet_toolbar };
+    for(size_t i = 0; i < sizeof(unused) / sizeof(unused[0]); i++)
+    {
+      gtk_widget_set_no_show_all(unused[i], TRUE);
+      gtk_widget_set_visible(unused[i], FALSE);
+    }
+  }
 
   /* add signal handler for preview pipe finish to redraw the preview */
   DT_CONTROL_SIGNAL_HANDLE(DT_SIGNAL_DEVELOP_UI_PIPE_FINISHED, rt_develop_ui_pipe_finished_callback);
+}
+
+void gui_cleanup(dt_iop_module_t *self)
+{
+  dt_iop_retouch_gui_data_t *g = self->gui_data;
+  for(int k = 0; k < RETOUCH_PATCH_OPTIONS; k++)
+    if(g->thumb[k]) cairo_surface_destroy(g->thumb[k]);
+#ifdef HAVE_AI
+  // leaving the darkroom: the running fills would be dropped, and the
+  // queued ones belong to this module
+  if(_gen_running && _gen_running->self == self) g_atomic_int_set(&_gen_cancel, 1);
+  for(GList *l = _gen_queue; l;)
+  {
+    GList *next = g_list_next(l);
+    if(((rt_gen_t *)l->data)->self == self)
+    {
+      g_free(l->data);
+      _gen_queue = g_list_delete_link(_gen_queue, l);
+    }
+    l = next;
+  }
+  if(!_gen_running) rt_gen_release_model(NULL);
+#endif
 }
 
 void gui_reset(dt_iop_module_t *self)
@@ -2758,14 +4193,14 @@ void gui_reset(dt_iop_module_t *self)
   dt_masks_reset_form_gui();
   // set the algo to the default one
   dt_iop_retouch_params_t *p = self->params;
-  p->algorithm = dt_conf_get_int("plugins/darkroom/retouch/default_algo");
+  p->algorithm = rt_default_algorithm();
 }
 
 void reload_defaults(dt_iop_module_t *self)
 {
   // set the algo to the default one
   dt_iop_retouch_params_t *p = self->default_params;
-  p->algorithm = dt_conf_get_int("plugins/darkroom/retouch/default_algo");
+  p->algorithm = rt_default_algorithm();
 }
 
 static void rt_compute_roi_in(dt_iop_module_t *self,
@@ -3752,6 +5187,41 @@ cleanup:
   dt_free_align(img_dest);
 }
 
+// a remove shape's fill is blended by its own weight, not by the shape's
+// mask or opacity: the brush is hard and the fill carries its blend
+static void _retouch_remove(const dt_dev_pixelpipe_iop_t *piece,
+                            const dt_iop_retouch_params_t *p,
+                            const dt_mask_id_t formid,
+                            float *const in,
+                            dt_iop_roi_t *const roi_in,
+                            dt_iop_roi_t *const roi)
+{
+  float *src = rt_remove_source(piece, p, formid, roi_in, roi);
+  if(!src) return;
+
+  float *weight = dt_alloc_align_float((size_t)roi->width * roi->height);
+  if(weight)
+  {
+    // keep the layer's alpha, which carries the mask display
+    DT_OMP_FOR()
+    for(int yy = 0; yy < roi->height; yy++)
+    {
+      const float *d = in + 4 * ((size_t)(yy + roi->y - roi_in->y) * roi_in->width
+                                 + roi->x - roi_in->x);
+      float *s = src + 4 * (size_t)yy * roi->width;
+      float *w = weight + (size_t)yy * roi->width;
+      for(int xx = 0; xx < roi->width; xx++)
+      {
+        w[xx] = s[4 * xx + 3];
+        s[4 * xx + 3] = d[4 * xx + 3];
+      }
+    }
+    rt_copy_image_masked(src, in, roi_in, weight, roi, 1.0f);
+  }
+  dt_free_align(weight);
+  dt_free_align(src);
+}
+
 static void rt_process_forms(float *layer, dwt_params_t *const wt_p, const int scale1)
 {
   int scale = scale1;
@@ -3831,8 +5301,12 @@ static void rt_process_forms(float *layer, dwt_params_t *const wt_p, const int s
           continue;
         }
 
-        // if the form is outside the roi, we just skip it
-        if(!rt_masks_form_is_in_roi(self, piece, form, roi_layer, roi_layer))
+        // if the form is outside the roi, we just skip it. a remove
+        // shape's fill reaches a little past its mask: its own box counts
+        dt_iop_roi_t roi_remove = { 0 };
+        if(p->rt_forms[index].algorithm == DT_IOP_RETOUCH_REMOVE
+           ? !rt_remove_roi(piece, p, formid, roi_layer, &roi_remove)
+           : !rt_masks_form_is_in_roi(self, piece, form, roi_layer, roi_layer))
         {
           continue;
         }
@@ -3853,7 +5327,8 @@ static void rt_process_forms(float *layer, dwt_params_t *const wt_p, const int s
         const dt_iop_retouch_algo_type_t algo = p->rt_forms[index].algorithm;
         float dx = 0.f, dy = 0.f, angle = 0.f;
 
-        if(algo != DT_IOP_RETOUCH_BLUR && algo != DT_IOP_RETOUCH_FILL)
+        if(algo != DT_IOP_RETOUCH_BLUR && algo != DT_IOP_RETOUCH_FILL
+           && algo != DT_IOP_RETOUCH_REMOVE)
         {
           if(!rt_masks_get_transform_to_destination(self, piece, roi_layer, form, &dx, &dy, &angle,
                                                 p->rt_forms[index].distort_mode))
@@ -3877,7 +5352,9 @@ static void rt_process_forms(float *layer, dwt_params_t *const wt_p, const int s
           mask = NULL;
         }
 
-        if(mask_scaled == NULL)
+        // a remove shape pastes its fill without the mask, which it
+        // keeps only for the mask display
+        if(mask_scaled == NULL && algo != DT_IOP_RETOUCH_REMOVE)
         {
           continue;
         }
@@ -3887,12 +5364,13 @@ static void rt_process_forms(float *layer, dwt_params_t *const wt_p, const int s
         if(!feqf(angle, 0.0f, 0.01f))
           rt_mask_centroid(mask_scaled, &roi_mask_scaled, &cx, &cy);
 
-        if((dx != 0
-            || dy != 0
-            || algo == DT_IOP_RETOUCH_BLUR
-            || algo == DT_IOP_RETOUCH_FILL)
-           && ((roi_mask_scaled.width > 2)
-               && (roi_mask_scaled.height > 2)))
+        if(algo == DT_IOP_RETOUCH_REMOVE
+           || ((dx != 0
+                || dy != 0
+                || algo == DT_IOP_RETOUCH_BLUR
+                || algo == DT_IOP_RETOUCH_FILL)
+               && ((roi_mask_scaled.width > 2)
+                   && (roi_mask_scaled.height > 2))))
         {
           if(algo == DT_IOP_RETOUCH_CLONE)
           {
@@ -3935,11 +5413,15 @@ static void rt_process_forms(float *layer, dwt_params_t *const wt_p, const int s
             _retouch_fill(layer, roi_layer, mask_scaled,
                           &roi_mask_scaled, form_opacity, fill_color);
           }
+          else if(algo == DT_IOP_RETOUCH_REMOVE)
+          {
+            _retouch_remove(piece, p, formid, layer, roi_layer, &roi_remove);
+          }
           else
             dt_print(DT_DEBUG_ALWAYS,
                      "rt_process_forms: unknown algorithm %i", algo);
 
-          if(mask_display)
+          if(mask_display && mask_scaled)
             rt_copy_mask_to_alpha(layer, roi_layer, wt_p->ch,
                                   mask_scaled, &roi_mask_scaled, form_opacity);
         }
@@ -4541,6 +6023,42 @@ cleanup:
   return err;
 }
 
+// as _retouch_remove(): the fill's weight stands in for the mask
+static cl_int _retouch_remove_cl(const int devid,
+                                 const dt_dev_pixelpipe_iop_t *piece,
+                                 const dt_iop_retouch_params_t *p,
+                                 const dt_mask_id_t formid,
+                                 cl_mem dev_layer,
+                                 dt_iop_roi_t *const roi_layer,
+                                 dt_iop_roi_t *const roi,
+                                 dt_iop_retouch_global_data_t *gd)
+{
+  float *src = rt_remove_source(piece, p, formid, roi_layer, roi);
+  if(!src) return CL_SUCCESS;
+
+  cl_int err = CL_MEM_OBJECT_ALLOCATION_FAILURE;
+  cl_mem dev_src = NULL, dev_weight = NULL;
+  const size_t n = (size_t)roi->width * roi->height;
+  float *weight = dt_alloc_align_float(n);
+  if(!weight) goto cleanup;
+  DT_OMP_FOR()
+  for(size_t k = 0; k < n; k++) weight[k] = src[4 * k + 3];
+
+  dev_src = dt_opencl_copy_host_to_device_constant(devid, sizeof(float) * 4 * n, src);
+  dev_weight = dt_opencl_copy_host_to_device_constant(devid, sizeof(float) * n, weight);
+  if(dev_src && dev_weight)
+    // the kernel keeps the layer's alpha
+    err = rt_copy_image_masked_cl(devid, dev_src, dev_layer, roi_layer, dev_weight,
+                                  roi, 1.0f, gd->kernel_retouch_copy_buffer_to_buffer_masked);
+
+cleanup:
+  dt_opencl_release_mem_object(dev_src);
+  dt_opencl_release_mem_object(dev_weight);
+  dt_free_align(weight);
+  dt_free_align(src);
+  return err;
+}
+
 static cl_int rt_process_forms_cl(cl_mem dev_layer,
                                   dwt_params_cl_t *const wt_p,
                                   const int scale1)
@@ -4628,8 +6146,12 @@ static cl_int rt_process_forms_cl(cl_mem dev_layer,
           continue;
         }
 
-        // if the form is outside the roi, we just skip it
-        if(!rt_masks_form_is_in_roi(self, piece, form, roi_layer, roi_layer))
+        // if the form is outside the roi, we just skip it. a remove
+        // shape's fill reaches a little past its mask: its own box counts
+        dt_iop_roi_t roi_remove = { 0 };
+        if(p->rt_forms[index].algorithm == DT_IOP_RETOUCH_REMOVE
+           ? !rt_remove_roi(piece, p, formid, roi_layer, &roi_remove)
+           : !rt_masks_form_is_in_roi(self, piece, form, roi_layer, roi_layer))
         {
           continue;
         }
@@ -4651,7 +6173,8 @@ static cl_int rt_process_forms_cl(cl_mem dev_layer,
 
         // search the delta with the source
         const dt_iop_retouch_algo_type_t algo = p->rt_forms[index].algorithm;
-        if(algo != DT_IOP_RETOUCH_BLUR && algo != DT_IOP_RETOUCH_FILL)
+        if(algo != DT_IOP_RETOUCH_BLUR && algo != DT_IOP_RETOUCH_FILL
+           && algo != DT_IOP_RETOUCH_REMOVE)
         {
           if(!rt_masks_get_transform_to_destination(self, piece, roi_layer, form, &dx, &dy, &angle,
                                                 p->rt_forms[index].distort_mode))
@@ -4698,11 +6221,12 @@ static cl_int rt_process_forms_cl(cl_mem dev_layer,
         }
 
         if((err == CL_SUCCESS)
-           && (dx != 0
-               || dy != 0
-               || algo == DT_IOP_RETOUCH_BLUR
-               || algo == DT_IOP_RETOUCH_FILL)
-           && ((roi_mask_scaled.width > 2) && (roi_mask_scaled.height > 2)))
+           && (algo == DT_IOP_RETOUCH_REMOVE
+               || ((dx != 0
+                    || dy != 0
+                    || algo == DT_IOP_RETOUCH_BLUR
+                    || algo == DT_IOP_RETOUCH_FILL)
+                   && ((roi_mask_scaled.width > 2) && (roi_mask_scaled.height > 2)))))
         {
           if(algo == DT_IOP_RETOUCH_CLONE)
           {
@@ -4748,13 +6272,18 @@ static cl_int rt_process_forms_cl(cl_mem dev_layer,
                                    dev_mask_scaled, &roi_mask_scaled, form_opacity,
                                    fill_color, gd);
           }
+          else if(algo == DT_IOP_RETOUCH_REMOVE)
+          {
+            err = _retouch_remove_cl(devid, piece, p, formid, dev_layer, roi_layer,
+                                     &roi_remove, gd);
+          }
           else
           {
             dt_print(DT_DEBUG_ALWAYS,
                      "rt_process_forms: unknown algorithm %i", algo);
           }
 
-          if(mask_display)
+          if(mask_display && dev_mask_scaled)
           {
             err = rt_copy_mask_to_alpha_cl(devid, dev_layer, roi_layer,
                                      dev_mask_scaled, &roi_mask_scaled,

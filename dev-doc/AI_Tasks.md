@@ -450,3 +450,121 @@ upscale-bsrgan/
   model_x2.onnx
   model_x4.onnx
 ```
+
+---
+
+## Remove
+
+Object removal for retouch's "remove" algorithm: the user paints over an
+object, a model fills the hole three times and a diffusion once, the
+user picks one.
+
+**Task key**: `"remove"`
+**API**: `src/common/ai/inpaint.h`
+**Consumer**: `src/iop/retouch.c`
+
+### How It Works
+
+1. a brush stroke with the remove algorithm adds a shape; retouch queues a
+   job for it (one at a time, model kept loaded for two idle minutes)
+2. the job renders retouch's input around the shape at full resolution in
+   a private export pipe cut after this retouch instance, with this shape
+   and the later ones muted, so earlier spots are part of the context
+3. the pipe's RGB at retouch's position (camera RGB in the default
+   order) gets an exposure gain that puts the context's median at 0.18,
+   held down so the ring around the hole stays below 1, then the sRGB
+   curve: the model knows display-referred images. there is no matrix to
+   sRGB on purpose: saturated colors would clip, and the fill, pasted
+   back through the inverse, would come out lighter and blotchy
+4. `dt_inpaint_fill()` shrinks the crop until it fits the model side and
+   the hole fits `max_hole`, widens the hole, runs the model (optionally
+   mirrored), scales the fill back and gives it the texture the model
+   left out (`inpaint_refine.c`, `dt_inpaint_grain()`), in two bands
+   copied in overlapping Hann windows from positions on the ring around
+   the hole drawn at random among the nearest of those with the window's
+   brightness, each as far as the fill lacks that band against the ring,
+   each residual capped at three sigma of the ring's: the fine band
+   above a pixel and a half (sensor grain, always), and the mid band up
+   to eight of the model's pixels and at least 24 of the image's (sand,
+   pebbles, concrete, which the model renders as a smooth blob even at
+   the image's scale) only where the ring's band is grain-like: its
+   luminance kurtosis below 7 (edges have heavy tails) and its
+   orientation coherence below 0.15 (a fence or a line has one). the
+   sources are never matched on structure: a membrane meeting the image
+   at the hole's edge and a PatchMatch texture transfer were tried first
+   and both assembled fragments of the context (a ledge's bright edge, a
+   fence) into blotches on smooth surfaces. the fill is then blended into
+   the crop over a few pixels
+5. four fills (native, mirrored, tighter context, smooth; regenerate:
+   tight, wide and wider contexts, mirrored at random, and the smooth one
+   again) are stored as 8-bit RGBA `patch` entries in the `.dtdata`
+   sidecar, the alpha being the fill's
+   blend weight; their names, the box (the hole plus the margin the fill
+   reaches), the gain and a signature of the image go into retouch's
+   params
+6. every pipe pastes the chosen fill by that weight over its box, in any
+   build: rendering never needs the model. the shape's mask and opacity
+   take no part: the remove brush is hard and opaque, with a size and
+   hardness kept apart from the heal brush's (`plugins/darkroom/spots/
+   remove_brush_border`, `heal_brush_*`, swapped into the live keys by
+   `rt_brush_conf_sync()` as the algorithm changes)
+
+LaMa has no noise input, so the options come from different inputs. A
+hole larger than about 400 px of the model's input comes out as a
+featureless haze; large objects are therefore filled smaller, and the
+texture pass is what keeps them from looking soft.
+
+The smooth fill (`dt_inpaint_fill_smooth()`) uses no model: the widened
+hole is solved for Laplace's equation at the same reduced size, the crop
+around it the boundary, then enlarged, given the grain and blended like a
+model fill. A diffusion has none of the sensor noise either, and the
+grain's fine band holds only the part below a pixel and a half: after
+demosaicing most of it lies between one and four pixels. So
+`dt_inpaint_noise()` measures the cross-spectrum of the three channels
+in 32 px windows of the ring (the quieter half of them, which leaves
+edges out) and of the fill, and adds Gaussian noise filtered to what the
+fill lacks. It is synthesized, not copied, so it cannot form shapes, and
+it stops at about eight pixels, beyond which random variation reads as
+blotches. In featureless water or sky the model can paint broad lighter
+smudges; the diffusion cannot. It blurs across anything with structure
+and carries the light of a neighboring object into the hole, so it is
+always the fourth option for the user to judge, with no test of the ring
+deciding whether it is offered: a neighboring fish makes smooth water look
+like structure to every measure tried.
+
+### Model Requirements
+
+| Tensor | Name | Shape | Type | Description |
+|--------|------|-------|------|-------------|
+| Input 0 | `rgb` | `[1, 3, H, W]` | float32 | sRGB image in [0,1], NCHW |
+| Input 1 | `mask` | `[1, 1, H, W]` | float32 | 1 where to fill |
+| Output 0 | `inpainted` | `[1, 3, H, W]` | float32 | filled image in [0,1] |
+
+H and W are dynamic; inputs are padded to multiples of 64. When a run
+fails (GPU memory next to darktable's OpenCL pipes) the job retries with
+a smaller input.
+
+### config.json Example
+
+```json
+{
+  "id": "remove-lama",
+  "name": "remove big-lama",
+  "description": "Big-LaMa inpainting (smile-forge/big-lama-onnx, Apache-2.0)",
+  "task": "remove",
+  "arch": "lama",
+  "backend": "onnx",
+  "version": "1.0"
+}
+```
+
+With no active model for the task, a locally installed `remove-lama` is
+used.
+
+### Directory Layout
+
+```
+remove-lama/
+  config.json
+  model.onnx
+```

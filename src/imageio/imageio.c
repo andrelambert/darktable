@@ -1511,7 +1511,19 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
   if(copy_metadata
      && (format->flags(format_params) & FORMAT_FLAGS_SUPPORT_XMP))
   {
-    dt_exif_xmp_attach_export(imgid, filename, metadata, &dev, &pipe);
+    // nothing selected in the export's metadata preferences: an empty file,
+    // where the xmp attach would still add a minimal packet. An sRGB file
+    // reads the same without its profile, which is most of a small JPEG.
+    const int32_t meta_any = DT_META_EXIF | DT_META_METADATA | DT_META_GEOTAG | DT_META_TAG
+                             | DT_META_HIERARCHICAL_TAG | DT_META_DT_HISTORY;
+    if(metadata && !(metadata->flags & meta_any) && !metadata->list)
+    {
+      const dt_colorspaces_color_profile_t *out =
+        dt_colorspaces_get_output_profile(imgid, icc_type, icc_filename);
+      dt_exif_strip_export(filename, !out || out->type != DT_COLORSPACE_SRGB);
+    }
+    else
+      dt_exif_xmp_attach_export(imgid, filename, metadata, &dev, &pipe);
     // no need to cancel the export if this fail
   }
 

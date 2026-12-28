@@ -2182,9 +2182,15 @@ static gboolean _dev_auto_apply_presets(dt_develop_t *dev)
 
   if(!dt_is_valid_imgid(imgid)) return FALSE;
 
+  // the image as imported, for the snapshots' before / after: the presets
+  // again, into that snapshot's history only (dt_dev_read_history_ext moves
+  // them there), leaving the image, its flags and its module order alone
+  const gboolean as_imported = dev->snapshot_id == DT_DEV_SNAPSHOT_AS_IMPORTED;
+
   gboolean run = FALSE;
-  dt_image_t *image = dt_image_cache_get(imgid, 'w');
-  if(!(image->flags & DT_IMAGE_AUTO_PRESETS_APPLIED)) run = TRUE;
+  dt_image_t *image = as_imported ? (dt_image_t *)dt_image_cache_get(imgid, 'r')
+                                  : dt_image_cache_get(imgid, 'w');
+  if(!(image->flags & DT_IMAGE_AUTO_PRESETS_APPLIED) || as_imported) run = TRUE;
 
   const gboolean is_raw = dt_image_is_rawprepare_supported(image);
   const gboolean is_modern_chroma = dt_is_scene_referred();
@@ -2300,6 +2306,13 @@ static gboolean _dev_auto_apply_presets(dt_develop_t *dev)
   // now we want to auto-apply the iop-order list if one corresponds and none are
   // still applied. Note that we can already have an iop-order list set when
   // copying an history or applying a style to a not yet developed image.
+
+  if(as_imported)
+  {
+    // not a first run: no Lightroom sidecar import, no history hash
+    dt_image_cache_read_release(image);
+    return FALSE;
+  }
 
   if(!dt_ioppr_has_iop_order_list(imgid))
   {
@@ -2446,6 +2459,13 @@ static void _dev_merge_history(dt_develop_t *dev,
 
       g_list_free(rowids);
 
+      // the image as imported is a snapshot's history only: numbered, not merged
+      if(dev->snapshot_id == DT_DEV_SNAPSHOT_AS_IMPORTED)
+      {
+        sqlite3_finalize(stmt);
+        return;
+      }
+
       // advance the current history by cnt amount, that is, make space
       // for the preset/default iops that will be *prepended* into the
       // history.
@@ -2570,13 +2590,15 @@ void dt_dev_read_history_ext(dt_develop_t *dev,
              "[dt_dev_read_history_ext] temporary history merged with image history");
 
     //  if no foreign XMP has been applied and we are loading the image for the
-    //  first time, try to import lightroom .xmp if any.
+    //  first time, try to import lightroom .xmp if any (not under the lightroom
+    //  workflow: lightroom develop stands in for the edits)
     if (dev->full.pipe && dev->full.pipe->loading)
     {
       dt_image_t *image = dt_image_cache_get(imgid, 'w');
       if (!(image->flags & DT_IMAGE_FOREIGN_XMP_APPLIED))
       {
-        dt_lightroom_import(dev->image_storage.id, dev, TRUE);
+        if(!dt_is_camera_profile_workflow())
+          dt_lightroom_import(dev->image_storage.id, dev, TRUE);
         image->flags |= DT_IMAGE_FOREIGN_XMP_APPLIED;
       }
       dt_image_cache_write_release(image, DT_IMAGE_CACHE_RELAXED);

@@ -154,6 +154,7 @@ FILE(GLOB SOURCE_FILES
   "develop/masks/persist.c"
   "develop/masks/postedit.c"
   "develop/masks/roundtrip.c"
+  "develop/masks/source_search.c"
   "develop/masks/scratch_image.c"
   "develop/masks/styleapply.c"
   "develop/masks/undo.c"
@@ -586,6 +587,8 @@ if(USE_AI)
   FILE(GLOB SOURCE_FILES_AI
     "common/ai_models.c"
     "common/ai/segmentation.c"
+    "common/ai/inpaint.c"
+    "common/ai/inpaint_refine.c"
     "common/ai/restore.c"
     "common/ai/restore_rgb.c"
     "common/ai/restore_raw_bayer.c"

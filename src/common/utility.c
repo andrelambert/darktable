@@ -1279,7 +1279,23 @@ gboolean dt_is_scene_referred(void)
   return dt_conf_is_equal("plugins/darkroom/workflow", "scene-referred (filmic)")
     || dt_conf_is_equal("plugins/darkroom/workflow", "scene-referred (sigmoid)")
     || dt_conf_is_equal("plugins/darkroom/workflow", "scene-referred (AgX)")
-    || dt_conf_is_equal("plugins/darkroom/workflow", "scene-referred (spektrafilm)");
+    || dt_conf_is_equal("plugins/darkroom/workflow", "scene-referred (spektrafilm)")
+    || dt_is_camera_profile_workflow();
+}
+
+gboolean dt_is_camera_profile_workflow(void)
+{
+  return dt_conf_is_equal("plugins/darkroom/workflow", "lightroom");
+}
+
+gboolean dt_camera_profile_workflow_clash(const char *op)
+{
+  static const char *const clash[] = { "filmicrgb", "sigmoid", "agx", "basecurve",
+                                       "channelmixerrgb", NULL };
+  if(!op || !dt_is_camera_profile_workflow()) return FALSE;
+  for(int i = 0; clash[i]; i++)
+    if(!g_strcmp0(op, clash[i])) return TRUE;
+  return FALSE;
 }
 
 gboolean dt_is_display_referred(void)

@@ -31,6 +31,7 @@
 
 #include "bauhaus/bauhaus.h"
 #include "common/darktable.h"
+#include "common/utility.h"
 #include "control/conf.h"
 #include "develop/develop.h"
 #include "dtgtk/button.h"
@@ -1014,6 +1015,13 @@ static void _masks_panel_show_nothing(void)
   dt_ui_flexi_panel_set_collapsed(darktable.gui->ui, TRUE, FALSE, FALSE);
 }
 
+// retouch under the lightroom workflow shows no masks panel: its shapes are
+// edited on the canvas, and its blending is not used there
+static gboolean _masks_panel_suppressed(const dt_iop_module_t *module)
+{
+  return module && dt_iop_module_is(module, "retouch") && dt_is_camera_profile_workflow();
+}
+
 static void _masks_flexi_release_full(dt_iop_module_t *module, const gboolean handoff)
 {
   if(!module || !module->blend_data) return;
@@ -1026,7 +1034,8 @@ static void _masks_flexi_release_full(dt_iop_module_t *module, const gboolean ha
   // embedded, an expanded module that is not focused keeps its header, so that
   // it does not look as if it had lost its mask; the rest waits for focus
   const gboolean peek = embedded && !is_focused && module->expanded && bd->masks_support;
-  const gboolean show = (is_focused && module->expanded) || peek;
+  const gboolean show = ((is_focused && module->expanded) || peek)
+                         && !_masks_panel_suppressed(module);
 
   const gboolean was_hosted =
     darktable.develop->proxy.masks_flexi_host.hosted_module == module;
@@ -1077,7 +1086,7 @@ static void _masks_flexi_release_full(dt_iop_module_t *module, const gboolean ha
     // freed, and showing the panel for it would undo darkroom's leave(), with
     // an empty panel left over the lighttable
     const gboolean next_wants_host =
-      handoff && next && next_bd && next_bd->masks_support;
+      handoff && next && next_bd && next_bd->masks_support && !_masks_panel_suppressed(next);
     if(next_wants_host)
     {
       const int pos = dt_masks_gui_panel_position();
@@ -1194,7 +1203,7 @@ void dt_iop_gui_blend_masks_panel_relocate(dt_iop_module_t *module)
   const int pos = dt_masks_gui_panel_position();
   const uint32_t mask_mode = module->blend_params->mask_mode;
   const gboolean is_focused = darktable.develop->gui_module == module;
-  const gboolean has_masking = bd->masks_support;
+  const gboolean has_masking = bd->masks_support && !_masks_panel_suppressed(module);
   const gboolean mask_active = mask_mode != DEVELOP_MASK_DISABLED;
   const gboolean mask_live = mask_active && module->enabled;
   dt_iop_module_t *prev = darktable.develop->proxy.masks_flexi_host.hosted_module;

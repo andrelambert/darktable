@@ -4419,6 +4419,8 @@ void dt_masks_set_source_pos_initial_value(dt_masks_form_gui_t *gui,
   float wd, ht, iwidth, iheight;
   dt_masks_get_image_size(&wd, &ht, &iwidth, &iheight);
 
+  gui->source_auto = FALSE;
+
   // if this is the first time the relative pos is used
   if(gui->source_pos_type == DT_MASKS_SOURCE_POS_RELATIVE_TEMP)
   {
@@ -4438,6 +4440,15 @@ void dt_masks_set_source_pos_initial_value(dt_masks_form_gui_t *gui,
 
       form->source[0] = pts[0] / iwidth;
       form->source[1] = pts[1] / iheight;
+
+      // the default is replaced by a search once the shape is complete. Each
+      // shape searches its own, so no offset is carried to the next one
+      gui->source_auto = dt_conf_get_bool("plugins/darkroom/spots/auto_source");
+      if(gui->source_auto)
+      {
+        gui->posx_source = gui->posy_source = -1.0f;
+        return;
+      }
     }
     else
     {
@@ -4480,16 +4491,18 @@ void dt_masks_set_source_pos_initial_value(dt_masks_form_gui_t *gui,
              " unknown source position type\n");
 }
 
-// calculates the source position value for preview drawing, on cairo coordinates
-void dt_masks_calculate_source_pos_value(const dt_masks_form_gui_t *gui,
-                                         const int mask_type,
-                                         const float initial_xpos,
-                                         const float initial_ypos,
-                                         const float xpos,
-                                         const float ypos,
-                                         float *px,
-                                         float *py,
-                                         const int adding)
+// calculates the source position value for preview drawing, on cairo
+// coordinates. FALSE when there is none to draw: the source will be searched
+// once the shape is complete
+gboolean dt_masks_calculate_source_pos_value(const dt_masks_form_gui_t *gui,
+                                             const int mask_type,
+                                             const float initial_xpos,
+                                             const float initial_ypos,
+                                             const float xpos,
+                                             const float ypos,
+                                             float *px,
+                                             float *py,
+                                             const int adding)
 {
   float wd, ht, iwidth, iheight;
   dt_masks_get_image_size(&wd, &ht, &iwidth, &iheight);
@@ -4505,6 +4518,8 @@ void dt_masks_calculate_source_pos_value(const dt_masks_form_gui_t *gui,
   {
     if(gui->posx_source == -1.0f && gui->posy_source == -1.0f)
     {
+      if(dt_conf_get_bool("plugins/darkroom/spots/auto_source"))
+        return FALSE;
 #if 0 //TODO: replace individual cases with this generic one (will
       //require passing 'form' through multiple layers...)
       if(form->functions && form->functions->initial_source_pos)
@@ -4571,6 +4586,7 @@ void dt_masks_calculate_source_pos_value(const dt_masks_form_gui_t *gui,
 
   *px = x;
   *py = y;
+  return TRUE;
 }
 
 // shapes are drawn in the overlay color over a neutral edge, white round a dark

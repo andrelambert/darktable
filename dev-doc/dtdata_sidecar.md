@@ -15,7 +15,8 @@ version                 "1"
 mask-<sha1>.png         8-bit gray, an alpha mask
 depth-<sha1>.png        16-bit gray
 brush-<sha1>.png        8-bit gray
-patch-<sha1>.png        pixels
+patch-<sha1>.png        8-bit RGBA, a fill made by retouch's remove; alpha is
+                        its blend weight over the image
 ```
 
 An entry is named by the SHA-1 of its bytes and is never modified. A new
@@ -61,14 +62,18 @@ the entries:
   folder
 - `dt_dtdata_path()`, `dt_dtdata_path_for_image()`
 - `dt_dtdata_write_gray()`, `dt_dtdata_read_gray()`, `dt_dtdata_list_entries()`
+- `dt_dtdata_write_rgb()`, `dt_dtdata_read_rgb()`: the same for interleaved
+  RGB; a gray entry reads back with its value in all three channels
+- `dt_dtdata_write_rgba()`, `dt_dtdata_read_rgba()`: the same with an alpha
+  channel; an entry without one reads back opaque
 - `dt_dtdata_read_gray_from()`: the read, also naming the sidecar it used,
   for the object mask cache, which reads it again once that file is
   removed or put back
 - `dt_dtdata_merge()`: copy one image's entries into another's; called
   from `dt_history_copy_and_paste_on_image()` because a pasted reference
   needs its entry on the destination
-- `dt_dtdata_register_scanner()`, `dt_dtdata_sweep()`:
-  cleanup, see below
+- `dt_dtdata_register_scanner()`, `dt_dtdata_register_scanner_list()`,
+  `dt_dtdata_sweep()`: cleanup, see below
 - `dt_dtdata_find_all()`: the sidecars of an image and its duplicates by
   name pattern, for the delete job, since an xmp may not exist yet
 - `dt_dtdata_file_*`: the same on explicit paths, used by the cmocka test
@@ -100,7 +105,10 @@ registers a scanner from `init_global()`, "given a params blob and its
 version, which entry does it reference", together with the entry kinds it
 writes. The sweep only removes entries of a registered kind, so a build
 that lacks the producer of some kind leaves those entries alone.
-`rasterfile` registers for the `mask` kind.
+`rasterfile` registers for the `mask` kind. `retouch` registers for the
+`patch` kind with the list variant, whose callback adds every entry a
+blob references: a remove shape keeps all three of its fills, so that
+its options strip can come back, and an image has up to 16 such shapes.
 
 A scanner returning -1 cancels the sweep for that image, but that only
 covers rows that reach the sweep unchanged. Known limitation: history

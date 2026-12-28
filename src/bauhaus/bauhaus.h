@@ -104,6 +104,10 @@ typedef struct dt_bauhaus_popup_t
   int offset;
   int offcut;
   float oldpos;   // slider value before entering finetune mode (normalized)
+  int oldactive;  // combobox entry when the popup opened
+  void *oldparams; // a hover preview's module params when the popup opened
+  gboolean oldenabled;
+  gboolean undo_group; // a hover preview's changes are one undo step, open until the popup hides
 } dt_bauhaus_popup_t;
 
 typedef struct dt_bauhaus_t
@@ -466,6 +470,11 @@ void dt_bauhaus_combobox_set_entries_ellipsis(GtkWidget *widget,
                                               PangoEllipsizeMode ellipis);
 PangoEllipsizeMode dt_bauhaus_combobox_get_entries_ellipsis(GtkWidget *widget);
 void dt_bauhaus_combobox_mute_scrolling(GtkWidget *widget);
+// the entry under the pointer is applied while the popup is open, to see each
+// one in the image; a click keeps it, escape or leaving the list puts back the
+// module as the popup found it
+void dt_bauhaus_combobox_set_hover_preview(GtkWidget *widget,
+                                           const gboolean hover_preview);
 
 static inline void set_color(cairo_t *cr, GdkRGBA color)
 {

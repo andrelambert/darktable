@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 4.4.0-Exiv2">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:darktable="http://darktable.sf.net/"
+   darktable:xmp_version="5" darktable:raw_params="0" darktable:auto_presets_applied="1"
+   darktable:history_end="4" darktable:iop_order_version="4">
+   <darktable:masks_history><rdf:Seq/></darktable:masks_history>
+   <darktable:history><rdf:Seq>
+     <rdf:li darktable:num="0" darktable:operation="dcpprofile" darktable:enabled="1"
+      darktable:modversion="13" darktable:params="0000000001000000000000000100000001000000000020c20000f04100002041000020c10100000000e0ab45000000000000000000007041000000000000f0410000a0410000000000000000000048430000a041000000000000000000004842000000000100000001000000010000000100000001000000355e5a3f5839b43b000020410000000000002041000000000000000000000000000000000000000001000000010000000000c842000000000000000004000000" darktable:multi_name=""
+      darktable:multi_name_hand_edited="0" darktable:multi_priority="0"/>
+     <rdf:li darktable:num="1" darktable:operation="lens" darktable:enabled="1"
+      darktable:modversion="10" darktable:params="0000000002000000000000000000803f0000803f0000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000803f0000803f0000803f0000803f0000803f0000803f0000803f010000000000803f00000000000000000000003f0000003f0000000000000000" darktable:multi_name=""
+      darktable:multi_name_hand_edited="0" darktable:multi_priority="0"/>
+     <rdf:li darktable:num="2" darktable:operation="filmoptics" darktable:enabled="1"
+      darktable:modversion="2" darktable:params="000000000000803f000000000100000000002041" darktable:multi_name=""
+      darktable:multi_name_hand_edited="0" darktable:multi_priority="0"/>
+     <rdf:li darktable:num="3" darktable:operation="filmgrain" darktable:enabled="1"
+      darktable:modversion="1" darktable:params="00000000010000000000804000002041cdcccc3e9a99193f" darktable:multi_name=""
+      darktable:multi_name_hand_edited="0" darktable:multi_priority="0"/>
+   </rdf:Seq></darktable:history>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>

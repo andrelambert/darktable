@@ -29,6 +29,11 @@ if(USE_LUA)
 #
 FILE(COPY lua luarc DESTINATION "${DARKTABLE_DATADIR}")
 install(DIRECTORY "lua" DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/darktable COMPONENT DTApplication)
+
+#
+# film stocks for lightroom develop's film section (src/iop/dcpprofile_film.h)
+#
+install(DIRECTORY "film" DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/darktable COMPONENT DTApplication)
 install(FILES luarc DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/darktable COMPONENT DTApplication)
 endif(USE_LUA)
 

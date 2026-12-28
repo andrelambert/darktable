@@ -1189,9 +1189,7 @@ void expose(dt_view_t *self,
   }
 
   // if dragging the rotation line, do it and nothing else
-  if(dev->proxy.rotate
-     && (darktable.control->button_down_which == GDK_BUTTON_SECONDARY
-         || dmod == dev->proxy.rotate))
+  if(dev->proxy.rotate && dmod == dev->proxy.rotate)
   {
     // reminder, we want this to be exposed always for guidings
     if(dev->proxy.rotate && dev->proxy.rotate->gui_post_expose)
@@ -4487,15 +4485,6 @@ void mouse_moved(dt_view_t *self,
     ctl->button_x = x;
     ctl->button_y = y;
   }
-  else if(darktable.control->button_down
-          && !handled
-          && darktable.control->button_down_which == GDK_BUTTON_SECONDARY
-          && dev->proxy.rotate)
-  {
-    _get_zoom_pos(&dev->full, x, y, &zoom_x, &zoom_y, &zoom_scale);
-    dev->proxy.rotate->mouse_moved(dev->proxy.rotate, zoom_x, zoom_y,
-                                   pressure, which, zoom_scale);
-  }
 }
 
 
@@ -4527,14 +4516,6 @@ int button_released(dt_view_t *self,
   }
 
   float zoom_x = FLT_MAX, zoom_y, zoom_scale;
-  // rotate
-  if(which == GDK_BUTTON_SECONDARY && dev->proxy.rotate)
-  {
-    _get_zoom_pos(&dev->full, x, y, &zoom_x, &zoom_y, &zoom_scale);
-    handled = dev->proxy.rotate->button_released(dev->proxy.rotate, zoom_x, zoom_y,
-                                                 which, state, zoom_scale);
-    if(handled) return handled;
-  }
   // masks
   if(dev->form_visible)
   {
@@ -4580,12 +4561,6 @@ int button_pressed(dt_view_t *self,
       if(type == GDK_2BUTTON_PRESS) return 0;
       dt_control_change_cursor("pointer");
       return 1;
-    }
-    else if(which == GDK_BUTTON_SECONDARY && dev->proxy.rotate)
-    {
-      _get_zoom_pos(&dev->full, x, y, &zoom_x, &zoom_y, &zoom_scale);
-      return dev->proxy.rotate->button_pressed(dev->proxy.rotate, zoom_x, zoom_y, pressure,
-                                               which, type, state, zoom_scale);
     }
   }
 
@@ -4753,12 +4728,8 @@ int button_pressed(dt_view_t *self,
   if(which == GDK_BUTTON_MIDDLE  && type == GDK_BUTTON_PRESS) // Middle mouse button
     dt_dev_zoom_move(&dev->full, DT_ZOOM_1, 0.0f, -2, x, y,
                      !dt_modifier_is(state, GDK_CONTROL_MASK));
-  if(which == GDK_BUTTON_SECONDARY && dev->proxy.rotate)
-  {
-    _get_zoom_pos(&dev->full, x, y, &zoom_x, &zoom_y, &zoom_scale);
-    return dev->proxy.rotate->button_pressed(dev->proxy.rotate, zoom_x, zoom_y,
-                                             pressure, which, type, state, zoom_scale);
-  }
+  // right-drag straightening is only available while "rotate and perspective"
+  // is focused (handled by the module above), never globally
   return 0;
 }
 

@@ -2093,6 +2093,14 @@ int dt_init(int argc,
   // however after gtk_disable_setlocale
   if(init_gui)
   {
+#ifdef GDK_WINDOWING_WAYLAND
+    // prefer XWayland: Hyprland sends a wl_pointer.motion without its
+    // wl_pointer.frame after a scroll, and GTK3's Wayland backend then
+    // delivers the motion in the next wheel click's frame and keeps the
+    // scroll pending, where the click after it overwrites it. every second
+    // wheel click is lost. GDK_BACKEND still overrides this
+    gdk_set_allowed_backends("x11,*");
+#endif
     gtk_init(&argc, &argv);
 
     darktable.themes = NULL;

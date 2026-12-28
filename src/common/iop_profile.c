@@ -1621,8 +1621,13 @@ gboolean dt_ioppr_transform_image_colorspace_cl(struct dt_iop_module_t *self,
 
 cleanup:
   if(err != CL_SUCCESS)
+  {
+    // nothing was converted: a caller falling back to the CPU must not tag the
+    // untouched input with cst_to (the CPU module would read Lab as RGB)
+    *converted_cst = cst_from;
     dt_print(DT_DEBUG_OPENCL,
              "[dt_ioppr_transform_image_colorspace_cl] had error: %s", cl_errstr(err));
+  }
 
   dt_free_align(src_buffer);
   dt_opencl_release_mem_object(dev_profile_info);

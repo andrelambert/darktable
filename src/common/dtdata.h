@@ -102,6 +102,42 @@ float *dt_dtdata_read_gray(const dt_imgid_t imgid,
                            int *width,
                            int *height);
 
+/** store interleaved [0,1] RGB as an RGB PNG entry, otherwise as
+    dt_dtdata_write_gray() */
+gboolean dt_dtdata_write_rgb(const dt_imgid_t imgid,
+                             const dt_dtdata_kind_t kind,
+                             const dt_dtdata_origin_t origin,
+                             const char *producer,
+                             const float *rgb,
+                             const int width,
+                             const int height,
+                             const int bpc,
+                             dt_dtdata_ref_t *ref);
+
+/** read an entry back as interleaved [0,1] RGB, a gray entry repeated in
+    the three channels; otherwise as dt_dtdata_read_gray() */
+float *dt_dtdata_read_rgb(const dt_imgid_t imgid,
+                          const dt_dtdata_ref_t *ref,
+                          int *width,
+                          int *height);
+
+/** the same for interleaved RGBA, as an RGBA PNG entry. an entry without
+    alpha reads back opaque, and an RGBA entry read as RGB or gray loses
+    its alpha */
+gboolean dt_dtdata_write_rgba(const dt_imgid_t imgid,
+                              const dt_dtdata_kind_t kind,
+                              const dt_dtdata_origin_t origin,
+                              const char *producer,
+                              const float *rgba,
+                              const int width,
+                              const int height,
+                              const int bpc,
+                              dt_dtdata_ref_t *ref);
+float *dt_dtdata_read_rgba(const dt_imgid_t imgid,
+                           const dt_dtdata_ref_t *ref,
+                           int *width,
+                           int *height);
+
 /** the same, also naming the sidecar read, or for a failure the one looked
     in first, for a caller noticing its removal; empty when there is none */
 float *dt_dtdata_read_gray_from(const dt_imgid_t imgid,
@@ -137,6 +173,17 @@ void dt_dtdata_register_scanner(const char *op,
                                 const uint32_t kinds,
                                 dt_dtdata_scan_fn fn);
 
+/** the same for a producer whose params can reference several entries:
+    each one is prepended to *entries as a g_strdup()ed name. returns how
+    many, or -1 when the blob cannot be read */
+typedef int (*dt_dtdata_scan_list_fn)(const void *params,
+                                      const size_t size,
+                                      const int version,
+                                      GList **entries);
+void dt_dtdata_register_scanner_list(const char *op,
+                                     const uint32_t kinds,
+                                     dt_dtdata_scan_list_fn fn);
+
 /** drop every entry of a registered kind that no row of the image's
     stored history references, deleting the file when nothing is left.
     call it only once the history is final: after the darkroom wrote it
@@ -162,6 +209,32 @@ gboolean dt_dtdata_file_write_gray(const char *path,
                                    const int bpc,
                                    dt_dtdata_ref_t *ref);
 float *dt_dtdata_file_read_gray(const char *path,
+                                const dt_dtdata_ref_t *ref,
+                                int *width,
+                                int *height);
+gboolean dt_dtdata_file_write_rgb(const char *path,
+                                  const dt_dtdata_kind_t kind,
+                                  const dt_dtdata_origin_t origin,
+                                  const char *producer,
+                                  const float *rgb,
+                                  const int width,
+                                  const int height,
+                                  const int bpc,
+                                  dt_dtdata_ref_t *ref);
+float *dt_dtdata_file_read_rgb(const char *path,
+                               const dt_dtdata_ref_t *ref,
+                               int *width,
+                               int *height);
+gboolean dt_dtdata_file_write_rgba(const char *path,
+                                   const dt_dtdata_kind_t kind,
+                                   const dt_dtdata_origin_t origin,
+                                   const char *producer,
+                                   const float *rgba,
+                                   const int width,
+                                   const int height,
+                                   const int bpc,
+                                   dt_dtdata_ref_t *ref);
+float *dt_dtdata_file_read_rgba(const char *path,
                                 const dt_dtdata_ref_t *ref,
                                 int *width,
                                 int *height);

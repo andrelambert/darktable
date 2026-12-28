@@ -6933,6 +6933,32 @@ gboolean dt_exif_xmp_attach_export(const dt_imgid_t imgid,
   }
 }
 
+gboolean dt_exif_strip_export(const char *filename, const gboolean keep_icc)
+{
+  try
+  {
+    std::unique_ptr<Exiv2::Image> img(Exiv2::ImageFactory::open(WIDEN(filename)));
+    // read first: writeMetadata() keeps what was read and not cleared
+    read_metadata_threadsafe(img);
+    img->clearExifData();
+    img->clearIptcData();
+    img->clearXmpData();
+    img->clearXmpPacket();
+    img->clearComment();
+    if(!keep_icc) img->clearIccProfile();
+    write_metadata_threadsafe(img);
+    return FALSE;
+  }
+  catch(const Exiv2::AnyError &e)
+  {
+    dt_print(DT_DEBUG_IMAGEIO,
+             "[dt_exif_strip_export] %s: caught exiv2 exception '%s'",
+             filename,
+             e.what());
+    return TRUE;
+  }
+}
+
 // Write XMP sidecar file: returns TRUE in case of errors.
 gboolean dt_exif_xmp_write(const dt_imgid_t imgid,
                            const char *filename,

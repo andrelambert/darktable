@@ -132,6 +132,7 @@ const dt_iop_order_entry_t legacy_order[] = {
   { {33.5f }, "colorbalancergb", 0},
   { {33.7f }, "satcurvergb", 0},
   { {34.0f }, "colorize", 0},
+  { {34.5f }, "filmoptics", 0},        // light spreading in the film, before development
   { {35.0f }, "colortransfer", 0},
   { {36.0f }, "colormapping", 0},
   { {37.0f }, "bloom", 0},
@@ -143,6 +144,7 @@ const dt_iop_order_entry_t legacy_order[] = {
   { {43.0f }, "colorzones", 0},
   { {44.0f }, "lowlight", 0},
   { {45.0f }, "monochrome", 0},
+  { {45.25f }, "dcpprofile", 0},      // Adobe camera profile, display transform
   { {45.3f }, "sigmoid", 0},
   { {45.5f }, "agx", 0},
   { {46.0f }, "filmic", 0},
@@ -166,6 +168,7 @@ const dt_iop_order_entry_t legacy_order[] = {
   { {59.0f }, "channelmixer", 0},
   { {60.0f }, "soften", 0},
   { {61.0f }, "vignette", 0},
+  { {61.5f }, "filmgrain", 0},       // film grain, after the lens
   { {62.0f }, "splittoning", 0},
   { {63.0f }, "velvia", 0},
   { {64.0f }, "clahe", 0},
@@ -241,6 +244,7 @@ const dt_iop_order_entry_t v30_order[] = {
   { {33.0f }, "lowpass", 0},         // same
   { {34.0f }, "highpass", 0},        // same
   { {35.0f }, "sharpen", 0},         // same, worst than atrous in same use-case, less control overall
+  { {36.0f }, "filmoptics", 0},      // light spreading in the film, before development
 
   { {37.0f }, "colortransfer", 0},   // probably better if source and destination colours are neutralized in the same
                                   //    colour exchange space, hence after colorin and colorcheckr,
@@ -262,6 +266,7 @@ const dt_iop_order_entry_t v30_order[] = {
   { {44.0f }, "basecurve", 0},       // conversion from scene-referred to display referred, reverse-engineered
                                   //    on camera JPEG default look
   { {45.0f }, "filmic", 0},          // same, but different (parametric) approach
+  { {45.25f }, "dcpprofile", 0},      // Adobe camera profile, display transform
   { {45.3f }, "sigmoid", 0},
   { {45.5f }, "agx", 0},
   { {46.0f }, "filmicrgb", 0},       // same, upgraded
@@ -290,6 +295,7 @@ const dt_iop_order_entry_t v30_order[] = {
   { {66.0f }, "soften", 0},          // creative module
   { {67.0f }, "splittoning", 0},     // creative module
   { {68.0f }, "vignette", 0},        // creative module
+  { {68.5f }, "filmgrain", 0},       // film grain, after the lens
   { {69.0f }, "colorreconstruct", 0},// try to salvage blown areas before ICC intents in LittleCMS2 do things with them.
   { {70.0f }, "colorout", 0},
   { {71.0f }, "clahe", 0},
@@ -364,6 +370,7 @@ const dt_iop_order_entry_t v50_order[] = {
   { {33.0f }, "lowpass", 0},         // same
   { {34.0f }, "highpass", 0},        // same
   { {35.0f }, "sharpen", 0},         // same, worst than atrous in same use-case, less control overall
+  { {36.0f }, "filmoptics", 0},      // light spreading in the film, before development
 
   { {37.0f }, "colortransfer", 0},   // probably better if source and destination colours are neutralized in the same
                                   //    colour exchange space, hence after colorin and colorcheckr,
@@ -385,6 +392,7 @@ const dt_iop_order_entry_t v50_order[] = {
   { {44.0f }, "basecurve", 0},       // conversion from scene-referred to display referred, reverse-engineered
                                   //    on camera JPEG default look
   { {45.0f }, "filmic", 0},          // same, but different (parametric) approach
+  { {45.25f }, "dcpprofile", 0},      // Adobe camera profile, display transform
   { {45.3f }, "sigmoid", 0},
   { {45.5f }, "agx", 0},
   { {46.0f }, "filmicrgb", 0},       // same, upgraded
@@ -413,6 +421,7 @@ const dt_iop_order_entry_t v50_order[] = {
   { {66.0f }, "soften", 0},          // creative module
   { {67.0f }, "splittoning", 0},     // creative module
   { {68.0f }, "vignette", 0},        // creative module
+  { {68.5f }, "filmgrain", 0},       // film grain, after the lens
   { {69.0f }, "colorreconstruct", 0},// try to salvage blown areas before ICC intents in LittleCMS2 do things with them.
   { {69.4f }, "finalscale", 0},
   { {70.0f }, "colorout", 0},
@@ -486,6 +495,7 @@ const dt_iop_order_entry_t v30_jpg_order[] = {
   { { 33.0f }, "lowpass", 0 },       // same
   { { 34.0f }, "highpass", 0 },      // same
   { { 35.0f }, "sharpen", 0 },       // same, worst than atrous in same use-case, less control overall
+  { { 36.0f }, "filmoptics", 0 },    // light spreading in the film, before development
 
   { { 37.0f }, "colortransfer", 0 }, // probably better if source and destination colours are neutralized in the
                                      // same
@@ -510,6 +520,7 @@ const dt_iop_order_entry_t v30_jpg_order[] = {
                                      //    on camera JPEG default look
   { { 45.0f }, "filmic", 0 },        // same, but different (parametric) approach
   { {45.5f }, "agx", 0},
+  { { 45.25f }, "dcpprofile", 0},      // Adobe camera profile, display transform
   { { 45.3f }, "sigmoid", 0},
   { { 46.0f }, "filmicrgb", 0 },     // same, upgraded
   { { 46.7f }, "spektrafilm", 0 },
@@ -538,6 +549,7 @@ const dt_iop_order_entry_t v30_jpg_order[] = {
   { { 66.0f }, "soften", 0 },           // creative module
   { { 67.0f }, "splittoning", 0 },      // creative module
   { { 68.0f }, "vignette", 0 },         // creative module
+  { { 68.5f }, "filmgrain", 0 },        // film grain, after the lens
   { { 69.0f }, "colorreconstruct", 0 }, // try to salvage blown areas before ICC intents in LittleCMS2 do things
                                         // with them.
   { { 70.0f }, "colorout", 0 },
@@ -612,6 +624,7 @@ const dt_iop_order_entry_t v50_jpg_order[] = {
   { { 33.0f }, "lowpass", 0 },       // same
   { { 34.0f }, "highpass", 0 },      // same
   { { 35.0f }, "sharpen", 0 },       // same, worst than atrous in same use-case, less control overall
+  { { 36.0f }, "filmoptics", 0 },    // light spreading in the film, before development
 
   { { 37.0f }, "colortransfer", 0 }, // probably better if source and destination colours are neutralized in the
                                      // same
@@ -635,6 +648,7 @@ const dt_iop_order_entry_t v50_jpg_order[] = {
   { { 44.0f }, "basecurve", 0 },     // conversion from scene-referred to display referred, reverse-engineered
                                      //    on camera JPEG default look
   { { 45.0f }, "filmic", 0 },        // same, but different (parametric) approach
+  { { 45.25f }, "dcpprofile", 0},      // Adobe camera profile, display transform
   { { 45.3f }, "sigmoid", 0},
   { {45.5f }, "agx", 0},
   { { 46.0f }, "filmicrgb", 0 },     // same, upgraded
@@ -664,6 +678,7 @@ const dt_iop_order_entry_t v50_jpg_order[] = {
   { { 66.0f }, "soften", 0 },           // creative module
   { { 67.0f }, "splittoning", 0 },      // creative module
   { { 68.0f }, "vignette", 0 },         // creative module
+  { { 68.5f }, "filmgrain", 0 },        // film grain, after the lens
   { { 69.0f }, "colorreconstruct", 0 }, // try to salvage blown areas before ICC intents in LittleCMS2 do things
                                         // with them.
   { { 69.5f }, "finalscale", 0 },
@@ -761,6 +776,9 @@ void dt_ioppr_migrate_legacy_iop_order_list(GList *iop_order_list)
   _insert_before_after(iop_order_list, "colorbalance", "diffuse", TRUE);
   _insert_before_after(iop_order_list, "nlmeans", "blurs", TRUE);
   _insert_before_after(iop_order_list, "filmicrgb", "sigmoid", TRUE);
+  _insert_before_after(iop_order_list, "sigmoid", "dcpprofile", TRUE);
+  _insert_before_after(iop_order_list, "colorreconstruct", "filmgrain", TRUE);
+  _insert_before_after(iop_order_list, "colortransfer", "filmoptics", TRUE);
   _insert_before_after(iop_order_list, "filmicrgb", "agx", TRUE);
   _insert_before_after(iop_order_list, "colisa", "spektrafilm", TRUE);
   _insert_before_after(iop_order_list, "colorbalancergb", "colorequal", TRUE);

@@ -144,6 +144,122 @@ static void test_roundtrip_16bit(void **state)
   dt_free_align(mask);
 }
 
+// RGB entries keep their channels apart, read back as gray they fold to
+// one plane, and a gray entry read as RGB repeats in all three
+static void test_roundtrip_rgb(void **state)
+{
+  _fixture_t *f = *state;
+  const int w = 29, h = 17;
+  float *rgb = dt_alloc_align_float((size_t)w * h * 3);
+  for(int y = 0; y < h; y++)
+    for(int x = 0; x < w; x++)
+    {
+      float *px = rgb + 3 * ((size_t)y * w + x);
+      px[0] = (float)x / (w - 1);
+      px[1] = (float)y / (h - 1);
+      px[2] = (x + y) % 2 ? 1.0f : 0.0f;
+    }
+
+  for(int bpc = 8; bpc <= 16; bpc += 8)
+  {
+    dt_dtdata_ref_t ref;
+    assert_true(dt_dtdata_file_write_rgb(f->path, DT_DTDATA_KIND_PATCH,
+                                         DT_DTDATA_ORIGIN_AUTHORITATIVE, "remove-test",
+                                         rgb, w, h, bpc, &ref));
+    assert_true(g_str_has_prefix(ref.entry, "patch-"));
+    assert_int_equal(ref.bpc, bpc);
+
+    int rw = 0, rh = 0;
+    float *back = dt_dtdata_file_read_rgb(f->path, &ref, &rw, &rh);
+    assert_non_null(back);
+    assert_int_equal(rw, w);
+    assert_int_equal(rh, h);
+    const float step = bpc == 8 ? 0.5f / 255.0f : 0.5f / 65535.0f;
+    assert_true(_max_abs_diff(rgb, back, (size_t)w * h * 3) <= step + 1e-6f);
+    dt_free_align(back);
+
+    float *gray = dt_dtdata_file_read_gray(f->path, &ref, &rw, &rh);
+    assert_non_null(gray);
+    assert_int_equal(rw, w);
+    dt_free_align(gray);
+  }
+
+  float *mask = _make_mask(w, h);
+  dt_dtdata_ref_t gref;
+  assert_true(dt_dtdata_file_write_gray(f->path, DT_DTDATA_KIND_MASK,
+                                        DT_DTDATA_ORIGIN_AUTHORITATIVE, "test",
+                                        mask, w, h, 8, &gref));
+  int rw = 0, rh = 0;
+  float *back = dt_dtdata_file_read_rgb(f->path, &gref, &rw, &rh);
+  assert_non_null(back);
+  for(size_t k = 0; k < (size_t)w * h; k++)
+  {
+    assert_true(fabsf(back[3 * k] - mask[k]) <= 0.5f / 255.0f + 1e-6f);
+    assert_true(back[3 * k] == back[3 * k + 1] && back[3 * k] == back[3 * k + 2]);
+  }
+  dt_free_align(back);
+  dt_free_align(mask);
+  dt_free_align(rgb);
+}
+
+static void test_roundtrip_rgba(void **state)
+{
+  _fixture_t *f = *state;
+  const int w = 23, h = 19;
+  float *rgba = dt_alloc_align_float((size_t)w * h * 4);
+  for(int y = 0; y < h; y++)
+    for(int x = 0; x < w; x++)
+    {
+      float *px = rgba + 4 * ((size_t)y * w + x);
+      px[0] = (float)x / (w - 1);
+      px[1] = (float)y / (h - 1);
+      px[2] = (x + y) % 2 ? 1.0f : 0.0f;
+      px[3] = (float)(x * y) / ((w - 1) * (h - 1));
+    }
+
+  for(int bpc = 8; bpc <= 16; bpc += 8)
+  {
+    dt_dtdata_ref_t ref;
+    assert_true(dt_dtdata_file_write_rgba(f->path, DT_DTDATA_KIND_PATCH,
+                                          DT_DTDATA_ORIGIN_AUTHORITATIVE, "remove-test",
+                                          rgba, w, h, bpc, &ref));
+    int rw = 0, rh = 0;
+    float *back = dt_dtdata_file_read_rgba(f->path, &ref, &rw, &rh);
+    assert_non_null(back);
+    assert_int_equal(rw, w);
+    assert_int_equal(rh, h);
+    const float step = bpc == 8 ? 0.5f / 255.0f : 0.5f / 65535.0f;
+    assert_true(_max_abs_diff(rgba, back, (size_t)w * h * 4) <= step + 1e-6f);
+    dt_free_align(back);
+
+    // read as RGB the alpha is dropped
+    float *rgb = dt_dtdata_file_read_rgb(f->path, &ref, &rw, &rh);
+    assert_non_null(rgb);
+    for(size_t k = 0; k < (size_t)w * h; k++)
+      for(int c = 0; c < 3; c++)
+        assert_true(fabsf(rgb[3 * k + c] - rgba[4 * k + c]) <= step + 1e-6f);
+    dt_free_align(rgb);
+  }
+
+  // an entry without alpha reads back opaque
+  float *mask = _make_mask(w, h);
+  dt_dtdata_ref_t gref;
+  assert_true(dt_dtdata_file_write_gray(f->path, DT_DTDATA_KIND_MASK,
+                                        DT_DTDATA_ORIGIN_AUTHORITATIVE, "test",
+                                        mask, w, h, 16, &gref));
+  int rw = 0, rh = 0;
+  float *back = dt_dtdata_file_read_rgba(f->path, &gref, &rw, &rh);
+  assert_non_null(back);
+  for(size_t k = 0; k < (size_t)w * h; k++)
+  {
+    assert_true(fabsf(back[4 * k] - mask[k]) <= 0.5f / 65535.0f + 1e-6f);
+    assert_true(back[4 * k + 3] == 1.0f);
+  }
+  dt_free_align(back);
+  dt_free_align(mask);
+  dt_free_align(rgba);
+}
+
 // a second write keeps the first entry, and identical content is not
 // stored twice
 static void test_multiple_entries_and_dedup(void **state)
@@ -543,6 +659,8 @@ int main(void)
   const struct CMUnitTest tests[] = {
     cmocka_unit_test_setup_teardown(test_roundtrip_8bit, _setup, _teardown),
     cmocka_unit_test_setup_teardown(test_roundtrip_16bit, _setup, _teardown),
+    cmocka_unit_test_setup_teardown(test_roundtrip_rgb, _setup, _teardown),
+    cmocka_unit_test_setup_teardown(test_roundtrip_rgba, _setup, _teardown),
     cmocka_unit_test_setup_teardown(test_multiple_entries_and_dedup, _setup, _teardown),
     cmocka_unit_test_setup_teardown(test_missing_and_corrupt, _setup, _teardown),
     cmocka_unit_test_setup_teardown(test_merge, _setup, _teardown),

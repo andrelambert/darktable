@@ -599,6 +599,9 @@ typedef struct dt_masks_form_gui_t
   int seg_selected;
   int point_border_selected;
   int source_pos_type;
+  // the clone source is the default offset and should be searched for once
+  // the shape is complete, see dt_masks_auto_source()
+  gboolean source_auto;
 
   gboolean form_dragging;
   gboolean source_dragging;
@@ -1459,15 +1462,27 @@ void dt_masks_set_source_pos_initial_value(dt_masks_form_gui_t *gui,
                                            dt_masks_form_t *form,
                                            const float pzx,
                                            const float pzy);
-void dt_masks_calculate_source_pos_value(const dt_masks_form_gui_t *gui,
-                                         const int mask_type,
-                                         const float initial_xpos,
-                                         const float initial_ypos,
-                                         const float xpos,
-                                         const float ypos,
-                                         float *px,
-                                         float *py,
-                                         const int adding);
+/** search the image around a clone shape for a source that matches its
+    surroundings. img holds w x h pixels of 3 floats, hole is 1 inside the
+    shape; the offset from the shape to the source is returned in pixels */
+gboolean dt_masks_source_search(const float *const img,
+                                const int w,
+                                const int h,
+                                const uint8_t *const hole,
+                                int *const ox,
+                                int *const oy);
+/** replace the default source of a just created clone shape by a searched one,
+    if gui->source_auto is set. the search runs on the preview pipe's output */
+void dt_masks_auto_source(dt_masks_form_t *form, dt_masks_form_gui_t *gui);
+gboolean dt_masks_calculate_source_pos_value(const dt_masks_form_gui_t *gui,
+                                             const int mask_type,
+                                             const float initial_xpos,
+                                             const float initial_ypos,
+                                             const float xpos,
+                                             const float ypos,
+                                             float *px,
+                                             float *py,
+                                             const int adding);
 
 /** detail mask support */
 float *dt_masks_calc_scharr_mask(struct dt_dev_pixelpipe_t *pipe,

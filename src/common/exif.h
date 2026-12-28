@@ -118,6 +118,9 @@ gboolean dt_exif_xmp_write(const dt_imgid_t imgid, const char *filename, const g
 gboolean dt_exif_xmp_attach_export(const dt_imgid_t imgid, const char *filename, void *metadata,
     dt_develop_t *dev, dt_dev_pixelpipe_t *pipe);
 
+/** remove all exif, iptc, xmp and comments from an exported image, and its icc profile unless keep_icc */
+gboolean dt_exif_strip_export(const char *filename, const gboolean keep_icc);
+
 /** get the xmp blob for imgid. */
 char *dt_exif_xmp_read_string(const dt_imgid_t imgid);
 

@@ -323,7 +323,8 @@ void init_presets(dt_iop_module_so_t *self)
                                  .compensate_hilite_pres = FALSE },
      sizeof(dt_iop_exposure_params_t), TRUE, DEVELOP_BLEND_CS_RGB_DISPLAY);
 
-  const gboolean is_scene_referred = dt_is_scene_referred();
+  // the camera profile workflow takes Adobe's baseline exposure from the DCP
+  const gboolean is_scene_referred = dt_is_scene_referred() && !dt_is_camera_profile_workflow();
 
   if(is_scene_referred)
   {
@@ -349,7 +350,7 @@ void reload_defaults(dt_iop_module_t *self)
 
   const gboolean scene_raw =
      dt_image_is_rawprepare_supported(&self->dev->image_storage)
-     && dt_is_scene_referred();
+     && dt_is_scene_referred() && !dt_is_camera_profile_workflow();
 
   d->mode = EXPOSURE_MODE_MANUAL;
 

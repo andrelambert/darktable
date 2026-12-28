@@ -753,6 +753,18 @@ static dt_imageio_retval_t _open_libraw(dt_image_t *img,
   if(raw->rawdata.iparams.maker_index == LIBRAW_CAMERAMAKER_Fujifilm
      || raw->rawdata.iparams.dng_version)
     _apply_vendor_crop(img, raw);
+
+  // the maker's default crop, the area Camera Raw renders (for a Fujifilm RAF
+  // the header's RawImageCropTopLeft / RawImageCroppedSize)
+  const libraw_raw_inset_crop_t *const inset = &raw->rawdata.sizes.raw_inset_crops[0];
+  if(inset->cwidth > 0 && inset->cheight > 0
+     && inset->cleft + inset->cwidth <= img->width && inset->ctop + inset->cheight <= img->height)
+  {
+    img->inset_x = inset->cleft;
+    img->inset_y = inset->ctop;
+    img->inset_width = inset->cwidth;
+    img->inset_height = inset->cheight;
+  }
   // We can reuse the libraw filters property, it's already well-handled in dt.
   // It contains (for CR3) the Bayer pattern, but we have to undo some LibRaw logic.
   if(raw->rawdata.iparams.colors == 3)

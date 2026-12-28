@@ -1562,6 +1562,9 @@ GtkWidget *dt_thumbnail_create_widget(dt_thumbnail_t *thumb,
     dt_gui_connect_click(thumb->w_reject, _event_rating_press_cb, _event_rating_release_cb, thumb);
     dt_gui_connect_motion(thumb->w_reject, NULL, _event_btn_enter_cb, _event_btn_leave_cb, thumb);
     gtk_overlay_add_overlay(GTK_OVERLAY(overlays_parent), thumb->w_reject);
+    // the rating is shown, not set, here: clicks fall through to the thumbnail
+    // and the keys rate
+    gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(overlays_parent), thumb->w_reject, TRUE);
 
     // the stars
     for(int i = 0; i < MAX_STARS; i++)
@@ -1576,6 +1579,7 @@ GtkWidget *dt_thumbnail_create_widget(dt_thumbnail_t *thumb,
       gtk_widget_set_halign(thumb->w_stars[i], GTK_ALIGN_START);
       gtk_widget_show(thumb->w_stars[i]);
       gtk_overlay_add_overlay(GTK_OVERLAY(overlays_parent), thumb->w_stars[i]);
+      gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(overlays_parent), thumb->w_stars[i], TRUE);
     }
 
     // the color labels
@@ -2300,9 +2304,11 @@ void dt_thumbnail_set_overlay(dt_thumbnail_t *thumb,
 
     _widget_change_parent_overlay(thumb->w_bottom_eb, overlays_parent);
     _widget_change_parent_overlay(thumb->w_reject, overlays_parent);
+    gtk_overlay_set_overlay_pass_through(overlays_parent, thumb->w_reject, TRUE);
     for(int i = 0; i < MAX_STARS; i++)
     {
       _widget_change_parent_overlay(thumb->w_stars[i], overlays_parent);
+      gtk_overlay_set_overlay_pass_through(overlays_parent, thumb->w_stars[i], TRUE);
     }
     _widget_change_parent_overlay(thumb->w_color, overlays_parent);
     _widget_change_parent_overlay(thumb->w_local_copy, overlays_parent);

@@ -1338,6 +1338,13 @@ static gboolean _match_camera_preset(const dt_iop_module_t *self,
   return FALSE;
 }
 
+// white balance prepared for color calibration's CAT (late correction), except
+// in the camera profile workflow, where the DCP expects as-shot camera RGB
+static gboolean _modern_chroma_workflow(void)
+{
+  return dt_is_scene_referred() && !dt_is_camera_profile_workflow();
+}
+
 void gui_update(dt_iop_module_t *self)
 {
   dt_iop_temperature_gui_data_t *g = self->gui_data;
@@ -1635,7 +1642,7 @@ void reload_defaults(dt_iop_module_t *self)
 
   gboolean another_cat_defined = FALSE;
 
-  if(!dt_is_scene_referred())
+  if(!_modern_chroma_workflow())
   {
     // can't use dev->chroma.adaptation: this runs before history replay, and
     // it is never set without a GUI
@@ -1644,7 +1651,7 @@ void reload_defaults(dt_iop_module_t *self)
                                      "channelmixerrgb", TRUE);
   }
 
-  const gboolean is_modern = dt_is_scene_referred() || another_cat_defined;
+  const gboolean is_modern = _modern_chroma_workflow() || another_cat_defined;
 
   self->default_enabled = FALSE;
   self->hide_enable_button = true_monochrome;
@@ -1698,7 +1705,7 @@ void reload_defaults(dt_iop_module_t *self)
 
   dt_print(DT_DEBUG_PARAMS,
     "[dt_iop_reload_defaults] scene=%s, modern=%s, CAT=%s. D65 %.3f %.3f %.3f, AS-SHOT %.3f %.3f %.3f",
-    STR_YESNO(dt_is_scene_referred()),
+    STR_YESNO(_modern_chroma_workflow()),
     STR_YESNO(is_modern),
     STR_YESNO(another_cat_defined),
     daylights[0], daylights[1], daylights[2], as_shot[0], as_shot[1], as_shot[2]);

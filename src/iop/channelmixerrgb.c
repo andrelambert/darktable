@@ -409,7 +409,8 @@ void init_presets(dt_iop_module_so_t *self)
   // auto-applied scene-referred default
   self->pref_based_presets = TRUE;
 
-  const gboolean is_scene_referred = dt_is_scene_referred();
+  // the camera profile workflow white-balances in the DCP, not with a CAT
+  const gboolean is_scene_referred = dt_is_scene_referred() && !dt_is_camera_profile_workflow();
 
   if(is_scene_referred)
   {
@@ -4236,7 +4237,8 @@ void reload_defaults(dt_iop_module_t *self)
   d->adaptation = self->get_f("adaptation")->Enum.Default;
 
   const gboolean is_workflow_none = dt_conf_is_equal("plugins/darkroom/workflow", "none");
-  const gboolean is_modern = dt_is_scene_referred() || is_workflow_none;
+  const gboolean is_modern = (dt_is_scene_referred() && !dt_is_camera_profile_workflow())
+                             || is_workflow_none;
 
   // note that if there is already an instance of this module with an
   // adaptation set we default to RGB (none) in this instance.

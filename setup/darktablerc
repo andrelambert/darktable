@@ -1,0 +1,7 @@
+plugins/darkroom/workflow=lightroom
+plugins/ai/enabled=TRUE
+plugins/darkroom/modulegroups_preset=modules: all
+plugins/darkroom/groups=0
+plugins/darkroom/histogram/mode=histogram
+darkroom/ui/single_module=FALSE
+write_sidecar_files=after edit

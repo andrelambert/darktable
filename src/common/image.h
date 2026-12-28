@@ -312,6 +312,9 @@ typedef struct dt_image_t
   // written by the image loader, data come from rawspeed; **not** changed by rawprepare
   int32_t crop_x, crop_y;
   int32_t crop_right, crop_bottom;
+  // the maker's default crop of the raw (LibRaw's raw inset crop), in the full
+  // sensor range; width 0 when unknown
+  int32_t inset_x, inset_y, inset_width, inset_height;
   float aspect_ratio;
 
   // used by library

@@ -207,6 +207,18 @@ gboolean dt_is_scene_referred(void);
 // returns true if current settings is display-referred
 gboolean dt_is_display_referred(void);
 
+// TRUE if the workflow is "lightroom": an Adobe DCP
+// renders the image (camera profile module) with as-shot white balance and no
+// chromatic adaptation, exposure boost or tone mapper auto-applied.
+// dt_is_scene_referred() is TRUE for it too.
+gboolean dt_is_camera_profile_workflow(void);
+
+// TRUE for a module that works against the camera profile workflow: a second
+// tone mapper on the profile's display-referred output (filmic, sigmoid, AgX,
+// base curve) and color calibration (its chromatic adaptation fights the
+// profile's white balance). FALSE in any other workflow.
+gboolean dt_camera_profile_workflow_clash(const char *op);
+
 G_END_DECLS
 
 // clang-format off

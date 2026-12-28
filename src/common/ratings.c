@@ -330,15 +330,26 @@ static float _action_process_rating(gpointer target,
     GList *imgs = dt_act_on_get_images(FALSE, TRUE, FALSE);
     dt_ratings_apply_on_list(imgs, element, TRUE);
 
-    // if we are in darkroom we show a message as there might be no
-    // other indication.
-    if(dt_view_get_current() == DT_VIEW_DARKROOM
-       && g_list_is_singleton(imgs)
-       && darktable.develop->preview_pipe)
+    // if we are in darkroom, or in the lighttable's full preview or
+    // culling (whose overlays can be turned off), we show a message as
+    // there might be no other indication.
+    const dt_view_type_flags_t view = dt_view_get_current();
+    const dt_lighttable_layout_t layout =
+      view == DT_VIEW_LIGHTTABLE
+      ? dt_view_lighttable_get_layout(darktable.view_manager)
+      : DT_LIGHTTABLE_LAYOUT_FIRST;
+    const gboolean culling =
+      view == DT_VIEW_LIGHTTABLE
+      && (dt_view_lighttable_preview_state(darktable.view_manager)
+          || layout == DT_LIGHTTABLE_LAYOUT_CULLING
+          || layout == DT_LIGHTTABLE_LAYOUT_CULLING_DYNAMIC);
+    if(g_list_is_singleton(imgs)
+       && (culling
+           || (view == DT_VIEW_DARKROOM && darktable.develop->preview_pipe)))
     {
-      // we verify that the image is the active one
+      // in darkroom we verify that the image is the active one
       const int id = GPOINTER_TO_INT(imgs->data);
-      if(id == darktable.develop->preview_pipe->output_imgid)
+      if(culling || id == darktable.develop->preview_pipe->output_imgid)
       {
         const dt_image_t *img = dt_image_cache_get(id, 'r');
         if(img)

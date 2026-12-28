@@ -31,6 +31,11 @@
 
 G_BEGIN_DECLS
 
+// the snapshot id of the image as imported (its defaults and auto-applied
+// presets), the snapshots' before / after view: negative, as the snapshots'
+// own, so the undo's MAX(id) + 1 never reaches it
+#define DT_DEV_SNAPSHOT_AS_IMPORTED (-512)
+
 typedef struct dt_dev_history_item_t
 {
   struct dt_iop_module_t *module; // pointer to image operation module

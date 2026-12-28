@@ -21,6 +21,7 @@
 #include "common/calculator.h"
 #include "common/darktable.h"
 #include "common/math.h"
+#include "common/undo.h"
 #include "control/conf.h"
 #include "develop/develop.h"
 #include "develop/imageop.h"
@@ -85,6 +86,7 @@ typedef struct dt_bauhaus_combobox_data_t
   PangoEllipsizeMode entries_ellipsis;
   GPtrArray *entries;
   gboolean mute_scrolling;   // if set, prevents to issue "data-changed"
+  gboolean hover_preview;    // if set, the popup applies the entry under the pointer
   dt_bauhaus_combobox_populate_fct populate; // function to populate the combo list on the fly
   dt_bauhaus_combobox_entry_select_fct entry_select; // function to select an entry based on context
 } dt_bauhaus_combobox_data_t;
@@ -609,6 +611,43 @@ static void _window_position(const int offset)
                           0, - pop->offset + pop->offcut);
 }
 
+// a hover preview keeps the whole of a module's params, not only the entry's
+// field: its gui_changed may have set others with it (a section switched on)
+static void _combobox_hover_save(dt_bauhaus_widget_t *w)
+{
+  dt_bauhaus_popup_t *pop = &darktable.bauhaus->popup;
+  g_free(pop->oldparams);
+  pop->oldparams = NULL;
+  if(!w->combobox.hover_preview
+     || !w->module || w->module->type != DT_ACTION_TYPE_IOP_INSTANCE)
+    return;
+
+  const dt_iop_module_t *module = (dt_iop_module_t *)w->module;
+  pop->oldparams = g_malloc(module->params_size);
+  memcpy(pop->oldparams, module->params, module->params_size);
+  pop->oldenabled = module->enabled;
+}
+
+static void _combobox_hover_restore(dt_bauhaus_widget_t *w)
+{
+  dt_bauhaus_popup_t *pop = &darktable.bauhaus->popup;
+  if(!pop->oldparams)
+  {
+    if(w->combobox.active != pop->oldactive)
+      _combobox_set(w, pop->oldactive, w->combobox.mute_scrolling);
+    return;
+  }
+
+  dt_iop_module_t *module = (dt_iop_module_t *)w->module;
+  if(module->enabled == pop->oldenabled
+     && !memcmp(module->params, pop->oldparams, module->params_size))
+    return;
+  memcpy(module->params, pop->oldparams, module->params_size);
+  module->enabled = pop->oldenabled;
+  dt_iop_gui_update(module);
+  dt_dev_add_history_item(darktable.develop, module, FALSE);
+}
+
 static void _window_motion_handle(GtkWidget *widget,
                                     gdouble root_x,
                                     gdouble root_y,
@@ -704,14 +743,30 @@ static void _window_motion_handle(GtkWidget *widget,
   {
     dt_bauhaus_combobox_data_t *d = &w->combobox;
     const int active = (bh->mouse_y - w->top_gap) / bh->line_height;
+    const gboolean hover = d->hover_preview && !(state & GDK_BUTTON1_MASK);
+    const gboolean inside = ex >= 0 && ex <= allocation.width
+                            && ey >= 0 && ey <= allocation.height;
     if(active >= 0 && active < d->entries->len)
     {
-      if(_combobox_entry(d, active)->sensitive && state & GDK_BUTTON1_MASK)
+      if(_combobox_entry(d, active)->sensitive
+         && (state & GDK_BUTTON1_MASK || (hover && inside)))
       {
         if(active != d->active)
+        {
+          // every entry the pointer passes adds a history item: one undo
+          // group for the popup, else a slow hover leaves a trail of steps
+          if(hover && !pop->undo_group)
+          {
+            dt_undo_start_group(darktable.undo, DT_UNDO_HISTORY);
+            pop->undo_group = TRUE;
+          }
           _combobox_set(w, active, w->combobox.mute_scrolling);
+        }
       }
     }
+    // off the list, the image goes back to the edit to compare with
+    if(hover && !inside)
+      _combobox_hover_restore(w);
   }
 
   gtk_widget_queue_draw(pop->area);
@@ -1773,6 +1828,7 @@ GtkWidget *dt_bauhaus_combobox_from_widget(dt_bauhaus_widget_t* w,
   d->text_align = DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT;
   d->entries_ellipsis = PANGO_ELLIPSIZE_END;
   d->mute_scrolling = FALSE;
+  d->hover_preview = FALSE;
   d->populate = NULL;
   d->entry_select = NULL;
   d->text = NULL;
@@ -2612,6 +2668,8 @@ static void _popup_reject(void)
   dt_bauhaus_widget_t *w = darktable.bauhaus->current;
   if(w->type == DT_BAUHAUS_SLIDER)
     _slider_set_normalized(w, darktable.bauhaus->popup.oldpos);
+  else if(w->type == DT_BAUHAUS_COMBOBOX && w->combobox.hover_preview)
+    _combobox_hover_restore(w);
   _popup_hide();
 }
 
@@ -3282,6 +3340,13 @@ static void _popup_hide()
                                          G_CALLBACK(dt_shortcut_dispatcher), NULL);
     bh->current = NULL;
   }
+  g_free(pop->oldparams);
+  pop->oldparams = NULL;
+  if(pop->undo_group)
+  {
+    dt_undo_end_group(darktable.undo);
+    pop->undo_group = FALSE;
+  }
   _stop_cursor();
 }
 
@@ -3402,6 +3467,8 @@ static void _popup_show(GtkWidget *widget)
       if(d->populate) d->populate(widget, &module);
 
       if(!d->entries->len) return;
+      pop->oldactive = d->active;
+      _combobox_hover_save(w);
       p->height = bh->line_height * d->entries->len
                   + w->margin.top + w->margin.bottom + w->top_gap;
 
@@ -4339,6 +4406,13 @@ void dt_bauhaus_combobox_mute_scrolling(GtkWidget *widget)
 {
   dt_bauhaus_widget_t *w = DT_BAUHAUS_WIDGET(widget);
   w->combobox.mute_scrolling = TRUE;
+}
+
+void dt_bauhaus_combobox_set_hover_preview(GtkWidget *widget,
+                                           const gboolean hover_preview)
+{
+  dt_bauhaus_widget_t *w = DT_BAUHAUS_WIDGET(widget);
+  w->combobox.hover_preview = hover_preview;
 }
 
 static void _action_process_button(GtkWidget *widget,

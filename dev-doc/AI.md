@@ -17,6 +17,7 @@ src/ai/                          ONNX Runtime backend (darktable_ai static lib)
 
 src/common/ai/                   higher-level AI modules (compiled in lib_darktable)
   segmentation.c/.h                SAM/SegNext interactive masking
+  inpaint.c/.h                     LaMa object removal for retouch
   restore.c/.h                     generic env/ctx lifecycle + model loaders
   restore_common.h                 private struct defs shared by restore_*
   restore_rgb.c/.h                 RGB-path denoise + upscale (tiled inference,
@@ -485,6 +486,7 @@ dt_your_task_free(ctx);
 | Task | Key | API | Consumer |
 |------|-----|-----|----------|
 | Object Mask | `"mask"` | `src/common/ai/segmentation.h` | `src/develop/masks/object.c` |
+| Remove (inpaint) | `"remove"` | `src/common/ai/inpaint.h` | `src/iop/retouch.c` |
 | Raw Denoise (Bayer) | `"rawdenoise"` | `src/common/ai/restore_raw_bayer.h` | `src/libs/neural_restore.c` |
 | Raw Denoise (Linear) | `"rawdenoise"` | `src/common/ai/restore_raw_linear.h` | `src/libs/neural_restore.c` |
 | Denoise | `"denoise"` | `src/common/ai/restore_rgb.h` | `src/libs/neural_restore.c` |

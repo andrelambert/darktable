@@ -37,6 +37,7 @@
 #include "gui/gtk.h"
 #include "iop/iop_api.h"
 #include "gui/guides.h"
+#include "gui/presets.h"
 
 #include <assert.h>
 #include <gtk/gtk.h>
@@ -5681,6 +5682,17 @@ void gui_update(dt_iop_module_t *self)
   _shadow_crop_box(p,g);
 
   dt_gui_update_collapsible_section(&g->cs);
+}
+
+void init_presets(dt_iop_module_so_t *self)
+{
+  // on by default in the lightroom workflow; neutral at its defaults
+  self->pref_based_presets = TRUE;
+  if(!dt_is_camera_profile_workflow()) return;
+  dt_gui_presets_add_generic(_("camera profile default"), self->op, self->version(),
+                             NULL, 0, TRUE, DEVELOP_BLEND_CS_NONE);
+  dt_gui_presets_update_autoapply(BUILTIN_PRESET("camera profile default"),
+                                  self->op, self->version(), TRUE);
 }
 
 void reload_defaults(dt_iop_module_t *self)

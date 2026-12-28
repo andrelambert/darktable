@@ -3633,6 +3633,8 @@ static int _path_events_button_pressed(dt_iop_module_t *module,
 
       _path_init_ctrl_points(form);
 
+      dt_masks_auto_source(form, gui);
+
       dt_masks_gui_form_create(form, gui, index, module);
 
       // we save the form and quit creation mode
@@ -4806,20 +4808,20 @@ static void _path_events_post_expose(cairo_t *cr,
     if((k * 6 + 2) >= 0)
     {
       float x = 0.f, y = 0.f;
-      dt_masks_calculate_source_pos_value(gui, DT_MASKS_PATH,
-                                          gpt->points[2], gpt->points[3],
-                                          gpt->points[k * 6 + 2], gpt->points[k * 6 + 3],
-                                          &x, &y, TRUE);
-      dt_masks_draw_clone_source_pos(cr, zoom_scale, x, y);
+      if(dt_masks_calculate_source_pos_value(gui, DT_MASKS_PATH,
+                                             gpt->points[2], gpt->points[3],
+                                             gpt->points[k * 6 + 2], gpt->points[k * 6 + 3],
+                                             &x, &y, TRUE))
+        dt_masks_draw_clone_source_pos(cr, zoom_scale, x, y);
     }
     else
     {
       float x = 0.0f, y = 0.0f;
-      dt_masks_calculate_source_pos_value(gui, DT_MASKS_PATH,
-                                          gui->posx, gui->posy,
-                                          gui->posx, gui->posy,
-                                          &x, &y, FALSE);
-      dt_masks_draw_clone_source_pos(cr, zoom_scale, x, y);
+      if(dt_masks_calculate_source_pos_value(gui, DT_MASKS_PATH,
+                                             gui->posx, gui->posy,
+                                             gui->posx, gui->posy,
+                                             &x, &y, FALSE))
+        dt_masks_draw_clone_source_pos(cr, zoom_scale, x, y);
     }
   }
 

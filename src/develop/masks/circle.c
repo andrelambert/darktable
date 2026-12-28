@@ -304,6 +304,8 @@ static int _circle_events_button_pressed(dt_iop_module_t *module,
     circle->border = dt_conf_get_float(DT_MASKS_CONF(form->type, circle, border));
     form->points = g_list_append(form->points, circle);
 
+    dt_masks_auto_source(form, gui);
+
     dt_iop_module_t *crea_module = gui->creation_module;
     dt_masks_gui_form_save_creation(darktable.develop, crea_module, form, gui);
 
@@ -832,11 +834,11 @@ static void _circle_events_post_expose(cairo_t *cr,
       {
         x = 0.0f;
         y = 0.0f;
-        dt_masks_calculate_source_pos_value(gui, DT_MASKS_CIRCLE,
-                                            gui->posx, gui->posy,
-                                            gui->posx, gui->posy,
-                                            &x, &y, FALSE);
-        dt_masks_draw_clone_source_pos(cr, zoom_scale, x, y);
+        if(dt_masks_calculate_source_pos_value(gui, DT_MASKS_CIRCLE,
+                                               gui->posx, gui->posy,
+                                               gui->posx, gui->posy,
+                                               &x, &y, FALSE))
+          dt_masks_draw_clone_source_pos(cr, zoom_scale, x, y);
       }
 
       if(points) dt_free_align(points);

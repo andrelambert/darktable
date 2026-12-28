@@ -74,6 +74,12 @@ More detail: `packaging/macosx/BUILD_hb.txt`. If macOS blocks the scripts becaus
 
 darktable writes `.xmp` files next to your photos, as it always does. Try it on copies first.
 
+## Changing the code
+
+After a first build, `./tools/dev.sh` rebuilds what changed and opens the result, without packaging the app. It has its
+own settings (`~/.config/darktable-dev`) and opens the photos in `../dev-photos`. `./tools/dev.sh --watch` does it again
+each time a file is saved.
+
 ## Good to know
 
 - lightroom develop was matched to Lightroom with an X-T5 only. Other cameras may be further from Lightroom.

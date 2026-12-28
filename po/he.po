@@ -1838,7 +1838,7 @@ msgstr ""
 "באם להציג פריסטים מוטמעים קודם לפני כאלה שהוגדרו ע\"י המשתמש בתפריט הפריסטים."
 
 #: ../build/bin/preferences_gen.h:7135
-msgid "mouse wheel scrolls modules side panel by default"
+msgid "mouse wheel scrolls the modules side panel by default"
 msgstr "גלגלת העכבר גוללת פאנל צידי של מודולים כברירת מחדל"
 
 #: ../build/bin/preferences_gen.h:7149

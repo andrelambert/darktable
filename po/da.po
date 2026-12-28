@@ -657,7 +657,7 @@ msgstr ""
 "der under import, eller crawleren skal være slået til"
 
 #: ../build/src/preferences_gen.h:3266
-msgid "mouse wheel scrolls modules side panel by default"
+msgid "mouse wheel scrolls the modules side panel by default"
 msgstr "musehjul ruller modulsidepanelet som standard"
 
 #: ../build/src/preferences_gen.h:3278

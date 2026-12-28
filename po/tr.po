@@ -2051,7 +2051,7 @@ msgstr ""
 "gösterilip gösterilmeyeceği."
 
 #: ../build/bin/preferences_gen.h:7460
-msgid "mouse wheel scrolls modules side panel by default"
+msgid "mouse wheel scrolls the modules side panel by default"
 msgstr "fare tekerleği varsayılan olarak modüllerin yan panelini kaydırır"
 
 #: ../build/bin/preferences_gen.h:7473

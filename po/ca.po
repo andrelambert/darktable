@@ -662,7 +662,7 @@ msgstr ""
 "el moment de la importació o bé el cercador ha d'estar habilitat"
 
 #: ../build/src/preferences_gen.h:3193
-msgid "mouse wheel scrolls modules side panel by default"
+msgid "mouse wheel scrolls the modules side panel by default"
 msgstr "la roda del ratolí desplaça el panell lateral de mòduls per defecte"
 
 #: ../build/src/preferences_gen.h:3205

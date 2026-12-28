@@ -1382,7 +1382,7 @@ msgstr ""
 "unutar menija za postavke."
 
 #: ../build/bin/preferences_gen.h:6835
-msgid "mouse wheel scrolls modules side panel by default"
+msgid "mouse wheel scrolls the modules side panel by default"
 msgstr "točkić miša lista površ sa modulima"
 
 #: ../build/bin/preferences_gen.h:6849

@@ -1938,7 +1938,7 @@ msgstr ""
 "zapagordarojn en zapagordara menuo."
 
 #: ../build/bin/preferences_gen.h:7547
-msgid "mouse wheel scrolls modules side panel by default"
+msgid "mouse wheel scrolls the modules side panel by default"
 msgstr "musa rado movas flankan panelon apriore"
 
 #: ../build/bin/preferences_gen.h:7561

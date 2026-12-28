@@ -659,7 +659,7 @@ msgstr ""
 "εικόνας ή να έχει ενεργοποιηθεί ο ευρετής"
 
 #: ../build/src/preferences_gen.h:3266
-msgid "mouse wheel scrolls modules side panel by default"
+msgid "mouse wheel scrolls the modules side panel by default"
 msgstr ""
 
 #: ../build/src/preferences_gen.h:3278

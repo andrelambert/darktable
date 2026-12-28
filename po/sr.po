@@ -1382,7 +1382,7 @@ msgstr ""
 "унутар менија за поставке."
 
 #: ../build/bin/preferences_gen.h:6835
-msgid "mouse wheel scrolls modules side panel by default"
+msgid "mouse wheel scrolls the modules side panel by default"
 msgstr "точкић миша листа површ са модулима"
 
 #: ../build/bin/preferences_gen.h:6849

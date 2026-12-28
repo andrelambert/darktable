@@ -851,7 +851,7 @@ msgid "session options"
 msgstr "Opzioni sessione"
 
 #: ../build/bin/preferences_gen.h:2499
-msgid "base filmroll's directory"
+msgid "base directory for film rolls"
 msgstr "Seleziona cartella rullino"
 
 #: ../build/bin/preferences_gen.h:2510 ../build/bin/preferences_gen.h:2532
@@ -2098,7 +2098,7 @@ msgstr ""
 "menù delle preimpostazioni."
 
 #: ../build/bin/preferences_gen.h:4272
-msgid "mouse wheel scrolls modules side panel by default"
+msgid "mouse wheel scrolls the modules side panel by default"
 msgstr ""
 "La scorrimento permette di scorrere i moduli all'interno dei pannelli "
 "laterali "

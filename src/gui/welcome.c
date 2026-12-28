@@ -795,15 +795,16 @@ static dt_welcome_screen_t *_build_welcome_screen(void)
   int page_idx = dt_welcome_screen_add_page(ws);
 
   dt_welcome_screen_page_add_paragraph
-    (ws, page_idx, _("let's set up a few options to get you started."), TRUE);
+    (ws, page_idx, _("Let's set up a few options to get you started."), TRUE);
   dt_welcome_screen_page_add_paragraph
     (ws, page_idx,
-     _("if you are unsure, don't worry! just go ahead with the default, "
-       "you can always change all values later in the <b>preferences</b>."),
+     _("If you are unsure, don't worry! Just go ahead with the defaults: you can "
+       "change everything later in the <b>preferences</b>."),
      TRUE);
   dt_welcome_screen_page_add_paragraph
     (ws, page_idx,
-     _("you can close this window at any time, in which case the defaults will be applied."),
+     _("You can close this window at any time, in which case the defaults will be "
+       "applied."),
      TRUE);
 
   // ── Dynamic conf pages (driven from darktableconfig.xml.in) ──────────────
@@ -839,9 +840,9 @@ static dt_welcome_screen_t *_build_welcome_screen(void)
     (ws, page_idx, _("<b>You are all set!</b>"), TRUE);
   dt_welcome_screen_page_add_paragraph
     (ws, page_idx,
-     _("darktable is extremely configurable and has a wealth of options. "
-       "Here we covered just the most essential ones — make sure to explore the "
-       "<b>preferences</b> to get the full picture."),
+     _("darktable is extremely configurable and has a wealth of options. Here we "
+       "covered just the most essential ones: explore the <b>preferences</b> to "
+       "get the full picture."),
      TRUE);
 
   {
@@ -858,8 +859,8 @@ static dt_welcome_screen_t *_build_welcome_screen(void)
 
   dt_welcome_screen_page_add_paragraph
     (ws, page_idx,
-     _("And remember that you can always click on the <b>?</b> on "
-       "the top toolbar to get help right where you need it."),
+     _("And remember that you can always click the <b>?</b> in the top toolbar to "
+       "get help right where you need it."),
      TRUE);
 
   dt_welcome_screen_page_add_paragraph

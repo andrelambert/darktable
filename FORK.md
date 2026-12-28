@@ -1,7 +1,8 @@
 # darktable 5.8.0 with a Lightroom-like develop module and a film look
 
 A personal fork of [darktable](https://github.com/darktable-org/darktable) 5.8.0. It is not made or supported by the
-darktable project: please don't report its problems there. It has been used on Linux only; a Mac build is untested.
+darktable project: please don't report its problems there. It was made on Linux and also builds and runs on
+Apple Silicon Macs.
 
 **The easy way:** open this folder in Claude Code and say: *"Read FORK.md and set this up on my Mac."*
 
@@ -13,7 +14,12 @@ darktable project: please don't report its problems there. It has been used on L
 - **retouch**: a remove tool (AI), and clone / heal that look for their own source.
 - `\` in the darkroom shows before / after. Thumbnails ignore clicks on the stars: rate with the number keys.
 
+- The interface is in English unless you pick another language in the preferences.
+
 ## What is in `setup/`
+
+`dcp/`, `model.onnx` and the test photo are only in the source package, not in the git repository: the profiles are
+copyright Adobe, the model is too large for GitHub.
 
 | | |
 |---|---|
@@ -28,8 +34,10 @@ darktable project: please don't report its problems there. It has been used on L
 darktable supports Apple Silicon with macOS 15 or later. Put this folder somewhere without spaces in its path. It takes
 several GB of disk with everything installed. All commands run from this folder.
 
-1. **Tools:** `xcode-select --install`, and [Homebrew](https://brew.sh).
+1. **Tools:** Apple's Command Line Tools 26.3 or later (`xcode-select --install`), and [Homebrew](https://brew.sh).
 2. **Libraries:** `brew bundle install --no-upgrade --file .ci/Brewfile`
+   If you also have a newer `lua`, first run `export PKG_CONFIG_PATH=/opt/homebrew/opt/lua@5.4/lib/pkgconfig`; if OpenMP
+   is not found, `export OpenMP_ROOT=/opt/homebrew/opt/libomp`.
 3. **Build:** (`/usr/bin` first, so that Apple's tools are used)
 
        PATH="/usr/bin:/bin:$PATH" ./build.sh --install --build-generator Ninja --build-type Release \
@@ -69,8 +77,8 @@ darktable writes `.xmp` files next to your photos, as it always does. Try it on 
 ## Good to know
 
 - lightroom develop was matched to Lightroom with an X-T5 only. Other cameras may be further from Lightroom.
-- Never seen on a Mac: the color wheels (ctrl-drag may act as a right-click; the knob on the rim does the same), the
-  remove tool, and the speed.
+- Not tested on a Mac yet: the color wheels (ctrl-drag may act as a right-click; the knob on the rim does the same),
+  the remove tool, and the speed.
 - Linux works too: build with `./build.sh --prefix ~/.local/opt/darktable-fork --build-type Release --install --enable-ai`.
 - Source comments mention "basictones-reference": the private research notes, not included.
 

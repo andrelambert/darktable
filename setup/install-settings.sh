@@ -8,6 +8,7 @@ models=${XDG_DATA_HOME:-"$HOME/.local/share"}/darktable/models
 
 mkdir -p "$cfg/dcp" "$models"
 for f in "$here"/dcp/*.dcp; do
+  [ -e "$f" ] || continue  # not in the git repository
   [ -e "$cfg/dcp/$(basename "$f")" ] || cp "$f" "$cfg/dcp/"
 done
 if [ -e "$cfg/darktablerc" ]; then
@@ -16,6 +17,10 @@ if [ -e "$cfg/darktablerc" ]; then
 else
   cp "$here/darktablerc" "$cfg/darktablerc"
 fi
-[ -e "$models/remove-lama" ] || cp -R "$here/models/remove-lama" "$models/"
+if [ ! -e "$here/models/remove-lama/model.onnx" ]; then
+  echo "no remove model: $here/models/remove-lama/model.onnx is missing"
+elif [ ! -e "$models/remove-lama" ]; then
+  cp -R "$here/models/remove-lama" "$models/"
+fi
 echo "config: $cfg"
-echo "remove model: $models/remove-lama"
+[ ! -e "$models/remove-lama" ] || echo "remove model: $models/remove-lama"

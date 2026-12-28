@@ -318,43 +318,31 @@ dt_l10n_t *dt_l10n_init(const gboolean init_list)
 
   const char *old_env = g_getenv("LANGUAGE");
 
-#if defined(_WIN32)
-  // get the default locale if no language preference was specified in
-  // the config file
+  // English unless another language is set in the preferences: the
+  // system's language is not followed
   if(!ui_lang || !*ui_lang)
   {
-    const wchar_t *wcLocaleName = NULL;
-    wcLocaleName = dtwin_get_locale();
-    if(wcLocaleName != NULL)
-    {
-      gchar *langLocale;
-      langLocale = g_utf16_to_utf8(wcLocaleName, -1, NULL, NULL, NULL);
-      if(langLocale != NULL)
-      {
-        g_free(ui_lang);
-        ui_lang = g_strdup(langLocale);
-      }
-    }
+    g_free(ui_lang);
+    ui_lang = g_strdup("C");
   }
-#endif // defined (_WIN32)
 
   // prepare the list of available gui translations from which the
   // user can pick in prefs
   if(init_list)
   {
     dt_l10n_language_t *selected = NULL;
-    dt_l10n_language_t *sys_default = NULL;
 
     dt_l10n_language_t *language = calloc(1, sizeof(dt_l10n_language_t));
     language->code = g_strdup("C");
     language->base_code = g_strdup("C");
-    language->name = g_strdup("English");
+    language->name = g_strdup("English *");
+    language->is_default = TRUE;
     result->languages = g_list_append(result->languages, language);
+
+    dt_l10n_language_t *const sys_default = language;
 
     if(g_strcmp0(ui_lang, "C") == 0)
       selected = language;
-
-    const gchar * const * default_languages = g_get_language_names();
 
     char localedir[PATH_MAX] = { 0 };
     dt_loc_get_localedir(localedir, sizeof(localedir));
@@ -387,23 +375,8 @@ dt_l10n_t *dt_l10n_init(const gboolean init_list)
             g_free(tmp);
           }
 
-          // check if this is the system default
-          if(sys_default == NULL)
-          {
-            for(const gchar * const * iter = default_languages; *iter; iter++)
-            {
-              if(g_strcmp0(*iter, locale) == 0)
-              {
-                language->is_default = TRUE;
-                sys_default = language;
-                break;
-              }
-            }
-          }
-
           language->code = g_strdup(locale);
-          language->name = g_strdup_printf("%s%s", locale,
-                                           language->is_default ? " *" : "");
+          language->name = g_strdup(locale);
 
           if(g_strcmp0(ui_lang, language->code) == 0)
             selected = language;
@@ -415,16 +388,6 @@ dt_l10n_t *dt_l10n_init(const gboolean init_list)
     else
       dt_print(DT_DEBUG_ALWAYS,
                "[l10n] error: can't open directory `%s'", localedir);
-
-    // default to English if no other language matched
-    if(!sys_default)
-    {
-      sys_default = g_list_last(result->languages)->data;
-      sys_default->is_default = TRUE;
-      gchar* name = sys_default->name;
-      sys_default->name = g_strdup_printf("%s *", name);
-      g_free(name);
-    }
 
     // now try to find language names and translations!
     _dt_get_language_names(result->languages);
